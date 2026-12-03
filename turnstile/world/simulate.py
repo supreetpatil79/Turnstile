@@ -24,6 +24,7 @@ import numpy as np
 
 from ..analytics.counting import DoorCounter, ZoneDwell
 from ..analytics.fusion import Fusion
+from ..analytics.metrics import TrackingEval
 from ..analytics.tracker import CameraTracker, TrackerParams
 from .crowd import Crowd, CrowdParams
 from .layout import Layout, mall_atrium
@@ -88,6 +89,7 @@ def simulate(cfg: SimConfig, layout: Layout | None = None, progress: bool = True
     trackers = {c.name: CameraTracker(c, dt, cfg.tracker) for c in layout.cameras}
     fusions = {"position": Fusion("position"), "reid": Fusion("reid")}
     measures = {name: Measures(layout) for name in ("truth", *ESTIMATORS)}
+    evals = {name: TrackingEval() for name in ESTIMATORS}
     reports: list[dict] = []
 
     n_ticks = int(cfg.minutes * 60 * cfg.tick_hz)
@@ -99,6 +101,10 @@ def simulate(cfg: SimConfig, layout: Layout | None = None, progress: bool = True
         crowd.step(t, dt)
         xy, ids = crowd.positions
         measures["truth"].update(t, list(ids), xy)
+        seen = np.zeros(len(xy), dtype=bool)
+        for c in layout.cameras:
+            seen |= c.sees_floor(xy) if len(xy) else seen
+        gt_keys, gt_xy = list(ids[seen]), xy[seen]
 
         dets = sensors.observe(xy, ids, crowd.appearance(ids), dt)
         local = []
@@ -106,10 +112,14 @@ def simulate(cfg: SimConfig, layout: Layout | None = None, progress: bool = True
             det_count += len(dets[cam])
             local += tr.step(dets[cam])
 
-        measures["per_camera"].update(t, [(lt.cam, lt.id) for lt in local], np.array([lt.pos for lt in local]).reshape(-1, 2))
+        local_keys, local_xy = [(lt.cam, lt.id) for lt in local], np.array([lt.pos for lt in local]).reshape(-1, 2)
+        measures["per_camera"].update(t, local_keys, local_xy)
+        evals["per_camera"].update(gt_keys, gt_xy, local_keys, local_xy)
         for name, fu in fusions.items():
             g = fu.step(t, local)
-            measures[name].update(t, [x.gid for x in g], np.array([x.pos for x in g]).reshape(-1, 2))
+            g_keys, g_xy = [x.gid for x in g], np.array([x.pos for x in g]).reshape(-1, 2)
+            measures[name].update(t, g_keys, g_xy)
+            evals[name].update(gt_keys, gt_xy, g_keys, g_xy)
 
         if (k + 1) % per_report == 0:
             start = (k + 1 - per_report) * dt / 60
@@ -129,6 +139,7 @@ def simulate(cfg: SimConfig, layout: Layout | None = None, progress: bool = True
         "sim_wall_s": round(time.perf_counter() - wall0, 1),
         "reports": reports,
         "scores": score(reports, fusions, visitors, sum(tr.confirmed_total for tr in trackers.values())),
+        "tracking": {name: ev.compute() for name, ev in evals.items()},
     }
 
 

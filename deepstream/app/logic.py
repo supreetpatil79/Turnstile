@@ -1,0 +1,175 @@
+"""Everything the DeepStream probes decide, with no GStreamer in sight (so it is unit-tested on any machine).
+
+SourceState    one camera: frame accounting (the ledger) + the bitstream activity scheduler
+FloorProjector bbox foot point -> floor metres, per camera
+TrackHub       per-camera tracker outputs -> cross-camera fusion -> door counts, queue, reports
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections import Counter, OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from turnstile.analytics.counting import DoorCounter, ZoneDwell
+from turnstile.analytics.fusion import Fusion
+from turnstile.analytics.tracker import LocalTrack
+from turnstile.sched.activity import CameraScheduler
+from turnstile.world.layout import Door
+
+NS = 1_000_000_000
+
+
+@dataclass
+class SourceState:
+    """Frames are seen twice: compressed (after the parser) and decoded (after NVDEC).
+
+    Compressed: count received, detect PTS gaps (lost upstream), ask the scheduler whether this
+    frame should reach the detector. Decoded: pass or drop. A dropped frame never enters the
+    batch, so inference and tracking cost scale with the frames the scheduler lets through.
+    """
+
+    cam: str
+    fps: float
+    policy: str = "activity"  # "all" = standard pipeline (every `stride`-th frame), "activity" = compute follows people
+    stride: int = 5
+    empty_bytes: float | None = None
+    counts: Counter = field(default_factory=Counter)
+    _pending: OrderedDict = field(default_factory=OrderedDict)
+    _last_pts: int | None = None
+    _origin: str | None = None
+
+    def __post_init__(self):
+        self.scheduler = CameraScheduler(self.fps, self.policy, self.stride, empty_bytes=self.empty_bytes)
+        self.lock = threading.Lock()
+
+    @property
+    def active(self) -> bool:
+        return bool(self.scheduler.detector.active) if self.policy == "activity" else True
+
+    def on_compressed(self, pts_ns: int, size: int, is_key: bool, origin: str = "parser") -> None:
+        with self.lock:
+            # the parser is the reference point; a depayloader only counts until a parser shows up
+            if self._origin == "parser" and origin != "parser":
+                return
+            self._origin = origin if self._origin != "parser" else self._origin
+            self.counts["received"] += 1
+            if self._last_pts is not None and pts_ns > self._last_pts:
+                missing = round((pts_ns - self._last_pts) * self.fps / NS) - 1
+                if 0 < missing < self.fps * 3600:
+                    self.counts["lost_upstream"] += missing
+            self._last_pts = pts_ns
+            d = self.scheduler.on_packet(size, is_key)
+            self.counts["decoded_planned"] += d.decode
+            self._pending[pts_ns] = d.infer
+            while len(self._pending) > 512:
+                self._pending.popitem(last=False)
+
+    def on_decoded(self, pts_ns: int) -> bool:
+        """True: let the frame through to the detector. False: drop it (skipped on purpose)."""
+        with self.lock:
+            infer = self._pending.pop(pts_ns, True)  # unknown frame: fail open
+            if not infer:
+                self.counts["skipped"] += 1
+            return infer
+
+    def on_processed(self) -> None:
+        with self.lock:
+            self.counts["processed"] += 1
+
+    def on_reconnect(self) -> None:
+        with self.lock:
+            self.counts["reconnects"] += 1
+            self._last_pts = None
+
+
+class FloorProjector:
+    def __init__(self, site: dict):
+        self.H = {c["id"]: np.array(c["image_to_floor"], dtype=float) for c in site["cameras"]}
+
+    def foot_to_floor(self, cam: str, left: float, top: float, width: float, height: float) -> np.ndarray:
+        h = self.H[cam] @ np.array([left + width / 2, top + height, 1.0])
+        return h[:2] / h[2]
+
+
+_UNIT = np.ones(32) / np.sqrt(32)  # position-only fusion: every track gets the same "appearance"
+
+
+class TrackHub:
+    """Collects per-camera tracker outputs, runs fusion at a fixed tick, counts, and publishes reports."""
+
+    def __init__(self, site: dict, tick_s: float = 0.2, report_s: float | None = None, track_log: Path | None = None,
+                 publish=None):
+        self.tick_s = tick_s
+        self.report_s = report_s or site.get("report_minutes", 15) * 60
+        self.fusion = Fusion("position")
+        self.doors = DoorCounter([
+            Door(d["name"], np.array(d["a"], float), np.array(d["b"], float), np.array(d["inward"], float),
+                 d.get("count_offset_m", 1.5)) for d in site["doors"]
+        ])
+        self.queue = ZoneDwell(np.array(site["queue"]["polygon"], float))
+        self.lock = threading.Lock()
+        self._latest: dict[tuple[str, int], tuple[float, np.ndarray]] = {}
+        self._prev: dict[tuple[str, int], tuple[float, np.ndarray]] = {}
+        self._window_start = None
+        self._occ: list[int] = []
+        self._qlen: list[int] = []
+        self.track_log = track_log.open("a") if track_log else None
+        self.publish = publish or (lambda report: None)
+        self.reports: list[dict] = []
+
+    def observe(self, cam: str, object_id: int, xy: np.ndarray, t: float) -> None:
+        with self.lock:
+            self._latest[(cam, int(object_id))] = (t, xy)
+
+    def tick(self, t: float) -> list:
+        with self.lock:
+            fresh = {k: v for k, v in self._latest.items() if t - v[0] <= self.tick_s * 1.5}
+            stale = [k for k, v in self._latest.items() if t - v[0] > 5.0]
+            for k in stale:
+                self._latest.pop(k)
+                self._prev.pop(k, None)
+        local = []
+        for (cam, oid), (ts, xy) in fresh.items():
+            prev = self._prev.get((cam, oid))
+            vel = (xy - prev[1]) / max(1e-3, ts - prev[0]) if prev and ts > prev[0] else np.zeros(2)
+            self._prev[(cam, oid)] = (ts, xy)
+            local.append(LocalTrack(cam, oid, np.array([xy[0], xy[1], vel[0], vel[1]]), np.eye(4), _UNIT.copy(),
+                                    hits=3, confirmed=True, gt=Counter()))
+        glob = self.fusion.step(t, local)
+        keys = [g.gid for g in glob]
+        xy = np.array([g.pos for g in glob]).reshape(-1, 2)
+        self.doors.update(zip(keys, xy))
+        self._qlen.append(self.queue.update(t, keys, xy))
+        self._occ.append(len(glob))
+        if self.track_log:
+            for g in glob:
+                self.track_log.write(json.dumps({"t": round(t, 3), "gid": g.gid, "x": round(float(g.pos[0]), 3),
+                                                 "y": round(float(g.pos[1]), 3)}) + "\n")
+        if self._window_start is None:
+            self._window_start = t
+        if t - self._window_start >= self.report_s:
+            self._report(t)
+        return glob
+
+    def _report(self, t: float) -> None:
+        ins, outs = self.doors.take()
+        waits = self.queue.take()
+        report = {
+            "window_start": round(self._window_start, 1), "window_end": round(t, 1),
+            "footfall_in": ins, "footfall_out": outs, "footfall_in_total": sum(ins.values()),
+            "occupancy_mean": round(float(np.mean(self._occ)), 1) if self._occ else 0.0,
+            "occupancy_peak": int(max(self._occ)) if self._occ else 0,
+            "queue_len_mean": round(float(np.mean(self._qlen)), 2) if self._qlen else 0.0,
+            "queue_len_max": int(max(self._qlen)) if self._qlen else 0,
+            "queue_time_median_s": round(float(np.median(waits)), 1) if waits else None,
+            "published_at": time.time(),
+        }
+        self._occ, self._qlen, self._window_start = [], [], t
+        self.reports.append(report)
+        self.publish(report)

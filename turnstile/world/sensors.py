@@ -54,10 +54,11 @@ class Sensors:
         self.shift = {c.name: rng.normal(0, params.cam_shift, APPEARANCE_DIM) for c in cameras}
 
     def observe(self, xy: np.ndarray, ids: np.ndarray, appearance: np.ndarray, dt: float) -> dict[str, list[Detection]]:
-        out: dict[str, list[Detection]] = {}
-        for cam in self.cameras:
-            out[cam.name] = self._camera(cam, xy, ids, appearance) + self._false_positives(cam, dt)
-        return out
+        return {cam.name: self.observe_camera(cam, xy, ids, appearance, dt) for cam in self.cameras}
+
+    def observe_camera(self, cam: Camera, xy: np.ndarray, ids: np.ndarray, appearance: np.ndarray, dt: float) -> list[Detection]:
+        """One inference on one camera; `dt` scales the false-positive rate."""
+        return self._camera(cam, xy, ids, appearance) + self._false_positives(cam, dt)
 
     def _camera(self, cam: Camera, xy, ids, appearance) -> list[Detection]:
         if len(xy) == 0:

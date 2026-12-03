@@ -20,8 +20,10 @@ import asyncio
 import json
 import logging
 import random
+import re
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +43,8 @@ FAULTS = {
     "latency": (0.15, (30, 300)),
     "reboot": (0.20, (20, 90)),
 }
+_PROM_LINE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+(\S+)")
+_PROM_LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 TAIL_S = 15.0  # losses up to this long after a fault ends are still charged to it (reconnect, catch-up)
 LOSS_KEYS = ("lost_upstream", "dropped_queue", "dropped_stale")
 
@@ -87,8 +91,68 @@ class Rebooter(threading.Thread):
             log.info("%s", json.dumps(rec))
 
 
+def parse_prometheus(text: str) -> list[tuple[str, dict, float]]:
+    """Minimal Prometheus text-format parser: (metric name, labels, value) per sample."""
+    out = []
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        m = _PROM_LINE.match(line)
+        if not m:
+            continue
+        name, labels, value = m.group(1), m.group(2) or "", m.group(3)
+        try:
+            out.append((name, dict(_PROM_LABEL.findall(labels)), float(value)))
+        except ValueError:
+            continue
+    return out
+
+
+class ExternalPipeline:
+    """A pipeline running elsewhere (the DeepStream container), observed through its /metrics."""
+
+    def __init__(self, url: str):
+        self.url = url
+
+    def sample(self) -> dict:
+        with urllib.request.urlopen(self.url, timeout=5) as r:
+            samples = parse_prometheus(r.read().decode())
+        cams: dict[str, dict] = {}
+        extra: dict[str, float] = {}
+        for name, labels, value in samples:
+            cam = labels.get("cam")
+            if name == "turnstile_frames_total" and cam:
+                cams.setdefault(cam, {})[labels["outcome"]] = value
+            elif name == "turnstile_received_frames_total" and cam:
+                cams.setdefault(cam, {})["received"] = value
+            elif name == "turnstile_reconnects_total" and cam:
+                cams.setdefault(cam, {})["reconnects"] = value
+            elif name == "turnstile_lag_seconds" and cam:
+                cams.setdefault(cam, {})["lag_s"] = value
+            elif not cam:
+                extra[name] = value
+        out = {}
+        for cam, c in cams.items():
+            row = {k: int(c.get(k, 0)) for k in ("processed", "skipped", *LOSS_KEYS, "reconnects")}
+            # Turnstile's own /metrics has no received counter: every received frame ends in a non-lost bucket
+            row["received"] = int(c.get("received", row["processed"] + row["skipped"] + row["dropped_queue"] + row["dropped_stale"]))
+            row["lag_s"] = c.get("lag_s", 0.0)
+            out[cam] = row
+        rss = extra.get("process_resident_memory_bytes")
+        return {
+            "cams": out,
+            "p99_ms": extra.get("turnstile_latency_p99_ms"),
+            "rss_mb": round(rss / 2**20, 1) if rss else extra.get("turnstile_rss_megabytes"),
+            "threads": extra.get("process_threads"),
+            "fds": extra.get("process_open_fds"),
+            "stages": {},
+        }
+
+
 def soak(building: Building, cfg_factory, hours: float, out_dir: Path, seed: int = 1, mean_gap_s: float = 120.0,
-         stream_mbps: float = 3.0, relay_port: int = 9554, stream: str = "main", dashboard_port: int | None = 8088) -> Path:
+         stream_mbps: float = 3.0, relay_port: int = 9554, stream: str = "main", dashboard_port: int | None = 8088,
+         external_metrics: str | None = None) -> Path:
+    """`external_metrics`: don't start a pipeline; score the one already pointed at the relay (e.g. DeepStream)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     events = out_dir / "events.jsonl"
     events.write_text("")
@@ -103,38 +167,57 @@ def soak(building: Building, cfg_factory, hours: float, out_dir: Path, seed: int
     t0 = relay.t0  # schedule times are relative to this
     Rebooter(building, schedule, t0, events, stop).start()
 
-    cfg: Config = cfg_factory(building.urls(port=relay_port, stream=stream))
-    pipe = Pipeline(cfg)
-    if dashboard_port:
-        Monitor(pipe, dashboard_port, events)
-    (out_dir / "config.json").write_text(json.dumps({"hours": hours, "seed": seed, "mean_gap_s": mean_gap_s, "faults": len(schedule),
-                                                       "stream": stream, "pipeline": config_dict(cfg)}, indent=1, default=str))
-    log.info("soak: %d cameras, %.2f h, %d scheduled faults -> %s", len(cams), hours, len(schedule), out_dir)
+    pipe = None
+    if external_metrics:
+        ext = ExternalPipeline(external_metrics)
+        sample = ext.sample
+        pipeline_desc: dict = {"external": external_metrics}
+    else:
+        cfg: Config = cfg_factory(building.urls(port=relay_port, stream=stream))
+        pipe = Pipeline(cfg)
+        if dashboard_port:
+            Monitor(pipe, dashboard_port, events)
+        pipeline_desc = config_dict(cfg)
+        procs = [psutil.Process()] + ([psutil.Process(p.pid) for p in pipe.pool.procs] if pipe.pool else [])
 
-    procs = [psutil.Process()] + ([psutil.Process(p.pid) for p in pipe.pool.procs] if pipe.pool else [])
-    end = t0 + hours * 3600
-    snaps = (out_dir / "snapshots.jsonl").open("a")
-    try:
-        while time.monotonic() < end:
-            time.sleep(min(10.0, max(0.0, end - time.monotonic())))
+        def sample() -> dict:
             snap = pipe.ledger.snapshot()
-            rec = {
-                "t": round(time.monotonic() - t0, 2),
-                "wall": round(time.time(), 2),
-                "cams": {c: {k: r[k] for k in ("received", "processed", "skipped", *LOSS_KEYS, "reconnects", "lag_s")} for c, r in snap["cams"].items()},
+            return {
+                "cams": {c: {k: r[k] for k in ("received", "processed", "skipped", *LOSS_KEYS, "reconnects", "lag_s")}
+                         for c, r in snap["cams"].items()},
                 "p99_ms": snap["totals"]["p99_ms"],
                 "rss_mb": round(sum(p.memory_info().rss for p in procs) / 2**20, 1),
                 "threads": sum(p.num_threads() for p in procs),
                 "fds": sum(p.num_fds() for p in procs),
                 "stages": snap.get("stages", {}),
             }
+
+    (out_dir / "config.json").write_text(json.dumps({"hours": hours, "seed": seed, "mean_gap_s": mean_gap_s, "faults": len(schedule),
+                                                       "stream": stream, "pipeline": pipeline_desc}, indent=1, default=str))
+    log.info("soak: %d cameras, %.2f h, %d scheduled faults -> %s", len(cams), hours, len(schedule), out_dir)
+
+    end = t0 + hours * 3600
+    snaps = (out_dir / "snapshots.jsonl").open("a")
+    try:
+        while time.monotonic() < end:
+            time.sleep(min(10.0, max(0.0, end - time.monotonic())))
+            try:
+                rec = sample()
+            except OSError as e:  # an external pipeline restarting is itself something to record
+                log.warning("metrics unavailable: %s", e)
+                with events.open("a") as f:
+                    f.write(json.dumps({"t": round(time.monotonic() - t0, 3), "wall": round(time.time(), 3),
+                                        "event": "pipeline_unreachable", "error": str(e)}) + "\n")
+                continue
+            rec = {"t": round(time.monotonic() - t0, 2), "wall": round(time.time(), 2), **rec}
             snaps.write(json.dumps(rec) + "\n")
             snaps.flush()
     except KeyboardInterrupt:
         log.info("interrupted; writing report")
     finally:
         stop.set()
-        pipe.close()
+        if pipe:
+            pipe.close()
         snaps.close()
     report = summarize(out_dir)
     (out_dir / "report.json").write_text(json.dumps(report, indent=1))
@@ -210,7 +293,7 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
     hours = np.array([r["t"] / 3600 for r in steady])
 
     def slope(key: str) -> float | None:
-        if len(steady) < 3 or np.ptp(hours) == 0:
+        if len(steady) < 3 or np.ptp(hours) == 0 or any(r.get(key) is None for r in steady):
             return None
         return round(float(np.polyfit(hours, [r[key] for r in steady], 1)[0]), 2)
 
@@ -233,5 +316,5 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
         "rss_mb": {"start": steady[0]["rss_mb"], "end": last["rss_mb"], "slope_mb_per_h": slope("rss_mb")},
         "threads": {"start": steady[0]["threads"], "end": last["threads"], "slope_per_h": slope("threads")},
         "fds": {"start": steady[0]["fds"], "end": last["fds"], "slope_per_h": slope("fds")},
-        "max_p99_ms": max((r["p99_ms"] or 0) for r in rows),
+        "max_p99_ms": max((r.get("p99_ms") or 0) for r in rows),
     }

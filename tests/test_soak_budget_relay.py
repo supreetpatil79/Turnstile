@@ -41,3 +41,19 @@ def test_soak_report_separates_explained_from_unexplained(tmp_path):
     assert rep["loss_by_fault"] == {"down": 500}
     assert rep["unexplained_loss_frames"] == 7
     assert rep["unexplained_by_cam"] == {"cam02": 7}
+
+
+def test_audit_pairs_windows_and_learns_a_band(tmp_path):
+    from turnstile.audit import annotate, audit_files
+
+    live = [{"window_start": 900.0 * i, "footfall_in_total": 100 + (i % 3), "occupancy_mean": 20.0, "queue_len_mean": 2.0} for i in range(20)]
+    recount = [{"window_start": 900.0 * i + 5, "footfall_in_total": 100, "occupancy_mean": 20.0, "queue_len_mean": 2.0} for i in range(20)]
+    (tmp_path / "live.jsonl").write_text("\n".join(json.dumps(r) for r in live))
+    (tmp_path / "recount.jsonl").write_text("\n".join(json.dumps(r) for r in recount))
+    rep = audit_files(tmp_path / "live.jsonl", tmp_path / "recount.jsonl")
+    assert rep["paired"] == 20
+    ff = rep["bands"]["footfall_in_total"]
+    assert ff["band_pct"] == 2.0 and ff["bias_pct"] > 0
+    assert rep["bands"]["occupancy_mean"]["band_pct"] == 0.0
+    out = annotate(live[0], rep["bands"])
+    assert out["audit"]["footfall_in_total"]["band_pct"] == 2.0

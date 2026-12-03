@@ -67,11 +67,17 @@ class CameraTracker:
         s = self.p.meas_noise_m * d / 5
         return np.eye(2) * s * s
 
-    def step(self, detections: list) -> list[LocalTrack]:
-        """Advance one tick; return confirmed tracks updated this tick."""
+    def step(self, detections: list | None) -> list[LocalTrack]:
+        """Advance one tick; return confirmed tracks updated this tick.
+
+        `detections=None` means the detector did not run on this camera this tick (it was
+        scheduled off): tracks are predicted forward but not penalised for missing.
+        """
         for t in self.tracks:
             t.x = self.F @ t.x
             t.P = self.F @ t.P @ self.F.T + self.Q
+        if detections is None:
+            return []
 
         if detections:
             feet = np.array([d.foot for d in detections])

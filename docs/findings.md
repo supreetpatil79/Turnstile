@@ -64,6 +64,16 @@ The 72-hour run belongs on the GPU box: `docs/gpu-4070.md`.
 | fusion by floor position | **+8.3%** | 13.0% | 1.53 | 1.30 | 0.73 |
 | fusion by position + ReID | +11.6% | 10.3% | 1.19 | 1.38 | 0.77 |
 
+The same hour in standard tracking metrics (floor plane, 1 m match radius as in WILDTRACK, scored wherever some camera can see; HOTA per TrackEval, the rest via py-motmetrics):
+
+| estimator | HOTA | DetA | AssA | IDF1 | MOTA | ID switches |
+|---|---:|---:|---:|---:|---:|---:|
+| each camera on its own | 0.376 | 0.597 | 0.237 | 0.377 | 0.466 | 65,527 |
+| fusion by floor position | 0.395 | 0.661 | 0.237 | 0.452 | 0.738 | 14,281 |
+| fusion by position + ReID | **0.464** | **0.702** | **0.307** | **0.526** | **0.775** | 15,887 |
+
+On identity, ReID wins clearly; association (AssA) is where the remaining gap is, mostly during the rush.
+
 With a weaker ReID model (embedding noise doubled, `--reid-noise 0.35`), the ReID estimator's footfall error rises to +19.0% and identities per visitor to 1.67: weak appearance cannot re-link people across blind spots, so they are split, and each split near a door can count again. ReID quality is a footfall-accuracy input that can be measured here before picking a model.
 
 Without cross-camera identity, a building with overlapping cameras reports 70% more visitors than it had. Scoring against truth found four bugs that a demo video would not have shown:
@@ -90,9 +100,41 @@ What is still weak, and said plainly:
 
 ![Dashboard during a soak: fault windows shaded, per-camera loss](dashboard.jpg)
 
+## 6. Compute follows people
+
+`scripts/bench_schedule.sh`: the atrium rendered through all 9 cameras as VBR H.264 substreams (640x360, CRF, 2 s GOP: how recorders encode them), with people drawn at the right size and depth order and ground truth kept per frame. Each policy sees only the compressed packet sizes when deciding what to decode and what to show the detector; tracking and fusion then run on the frames it chose. Three traffic levels, 6 minutes each after a 4-minute warm-up:
+
+| traffic | policy | frames decoded | frames to detector | HOTA | IDF1 | MOTA | footfall error |
+|---|---|---:|---:|---:|---:|---:|---:|
+| busy, 15/min | standard (every 5th frame) | 100% | 20% | 0.543 | 0.680 | 0.810 | +4.7% |
+| | **activity + tracks** | 94% | 18.7% | 0.520 | 0.656 | 0.808 | +1.2% |
+| quiet, 3/min | standard | 100% | 20% | 0.766 | 0.909 | 0.951 | 0% |
+| | activity only | 50% | 10.6% | 0.763 | 0.940 | 0.887 | 0% |
+| | **activity + tracks** | **63%** | **13.1%** | **0.799** | **0.949** | 0.947 | 0% |
+| night, 0.5/min | standard | 100% | 20% | 0.837 | 0.991 | 0.982 | 0% |
+| | activity only | 13% | 3.8% | 0.716 | 0.904 | 0.824 | 0% |
+| | **activity + tracks** | **19%** | **5.1%** | 0.835 | 0.987 | 0.975 | 0% |
+| any | keyframes only | 2% | 2% | 0.04-0.07 | 0.08-0.13 | 0.05-0.07 | -99% |
+
+The bitstream activity signal, against "someone is in view": 97-100% of occupied frames caught at 90-93% precision; median wake-up latency 0 s, p90 under 1.6 s.
+
+What this says:
+
+- **Detector load follows occupancy, not camera count**: about the same as the standard pipeline when the building is busy, 65% of it when quiet, 26% at night, at the same footfall accuracy and within 0.01-0.03 HOTA. For a box sized for peak hours, the off-peak headroom is where nightly recounts and model work can run.
+- **Motion alone is not enough.** People standing still (queues, browsing) barely change the bitstream, so motion-only scheduling lets their camera sleep and their tracks fragment (night HOTA 0.716). Letting the tracker keep a camera awake while it holds someone fixed it (0.835).
+- **Sleeping cameras make fewer mistakes.** In the quiet scenario, tracking was better than the standard pipeline (IDF1 0.949 vs 0.909), most likely because a camera that is not running the detector on an empty floor cannot produce false positives there.
+- **Calibrate when empty, fail open otherwise.** The first version learned each camera's idle level online and caught 18% of occupied frames: in a busy building, cameras never see an empty scene, and busy became the baseline. Each camera now learns its empty-scene frame size while the building is closed; without that calibration it stays fully active.
+- **Keyframes alone are useless for counting** (0.5 fps loses nearly everyone), which is why waking mid-GOP decodes the held-back packets instead of waiting for the next keyframe.
+
+Caveats: the rendered people are flat shapes on a textured floor and the noise model is simple, so absolute frame sizes differ from a real camera; the activity detector only relies on the ratio to the camera's own empty level. The next check is the same experiment on real recordings re-encoded as VBR (WILDTRACK), and in DeepStream on the GPU, where the saving shows up as detector batch occupancy and GPU utilisation.
+
+## 7. Audited numbers
+
+`turnstile audit --live reports.jsonl --recount recount.jsonl`: the DeepStream app re-runs the day's recordings overnight with `--policy all`, and each live 15-minute report is published with the p90 relative difference between live and recount over recent days, plus its bias. This measures what live shortcuts cost (scheduling, a camera stalled live but recorded fine); the detector's own error is measured against ground truth. Built and unit-tested; it needs real recordings to produce bands.
+
 ## Next
 
-1. GPU box: `scripts/check_gpu.py`, then `scripts/bench_gpu.sh` (NVDEC ceiling, TensorRT batch sizes, 8-64 cameras end to end), then the 72-hour soak.
-2. Real detections on real multi-camera footage (WILDTRACK, AI City) through the same tracker and fusion, scored against their annotations.
+1. GPU box: run the DeepStream stack ([deepstream.md](deepstream.md)) with `--policy all` and `--policy activity` on the rendered footage and on cameras through the relay; record detector batch occupancy, GPU and NVDEC utilisation; then the 72-hour soak with `--external-metrics`.
+2. Real recordings: re-encode WILDTRACK as VBR substreams, re-run section 6, and score real detections with the same tracker and fusion against its annotations.
 3. Queue wait by Little's law instead of per-person dwell.
-4. Nightly recount: re-run the day's recordings offline and publish the gap between live and audited counts.
+4. Nightly recount on real recordings to give the audit bands real data.

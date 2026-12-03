@@ -8,9 +8,12 @@ Video pipeline
     sweep         start a building per camera count, run, tabulate
     soak          hours-long run under a random fault schedule, with a loss/leak report
     soak-report   re-summarise a soak directory
+    site-export   write the building as a site file for the DeepStream app
 
 Analytics and planning
     analytics     synthetic building with ground truth: footfall, queues, cross-camera identity
+    schedule-eval compute follows people: bitstream-driven scheduling vs accuracy, on rendered video
+    audit         error bands for live reports, from a full-rate recount of the recordings
     budget        bandwidth, storage and cost for a site
 """
 
@@ -171,8 +174,37 @@ def cmd_soak(args) -> None:
     out_dir = Path(args.out or f"results/soak-{int(time.time())}")
     with _building(args, args.cams) as b:
         soak(b, lambda urls: _config(args, urls), args.hours, out_dir, seed=args.seed, mean_gap_s=args.mean_gap,
-             stream_mbps=0.5 if args.stream == "sub" else 3.0, stream=args.stream, dashboard_port=args.dashboard)
+             stream_mbps=0.5 if args.stream == "sub" else 3.0, stream=args.stream, dashboard_port=args.dashboard,
+             external_metrics=args.external_metrics)
     print((out_dir / "report.json").read_text())
+
+
+def cmd_site_export(args) -> None:
+    from .site import export_site, write_site
+    from .world.layout import mall_atrium
+
+    layout = mall_atrium()
+    if args.from_render:
+        video = Path(args.path_prefix) if args.path_prefix else Path(args.from_render).resolve()
+        urls = {c.name: f"file://{video / (c.name + '.mp4')}" for c in layout.cameras}
+    else:
+        urls = {c.name: f"rtsp://{args.host}:{args.port}/{c.name}_sub" for c in layout.cameras}
+    site = export_site(layout, urls)
+    if args.from_render:
+        from .sched.activity import calibrate_empty
+
+        packets = json.loads((Path(args.from_render) / "packets.json").read_text())
+        for cam in site["cameras"]:
+            pk = packets[cam["id"]]
+            cam["empty_bytes"] = round(calibrate_empty(pk["empty_sizes"], pk["empty_keys"]), 1)
+    write_site(site, Path(args.out))
+    print(args.out)
+
+
+def cmd_audit(args) -> None:
+    from .audit import audit_files
+
+    print(json.dumps(audit_files(Path(args.live), Path(args.recount), args.quantile), indent=1))
 
 
 def cmd_soak_report(args) -> None:
@@ -201,7 +233,28 @@ def cmd_analytics(args) -> None:
     print(f"{'estimator':<12}" + "".join(f"{c:>28}" for c in cols))
     for name, s in result["scores"].items():
         print(f"{name:<12}" + "".join(f"{'-' if s.get(c) is None else s.get(c):>28}" for c in cols))
+    tcols = ("HOTA", "DetA", "AssA", "LocA", "IDF1", "MOTA", "MODA", "ID_switches")
+    print("\nfloor-plane tracking (1 m match, scored where a camera can see):")
+    print(f"{'estimator':<12}" + "".join(f"{c:>12}" for c in tcols))
+    for name, m in result["tracking"].items():
+        print(f"{name:<12}" + "".join(f"{m[c]:>12}" for c in tcols))
     print(f"wrote {out_dir}")
+
+
+def cmd_schedule_eval(args) -> None:
+    from .world.schedule_eval import ScenarioConfig, run as run_eval
+
+    cfg = ScenarioConfig(name=args.name, minutes=args.minutes, warmup_min=args.warmup_min,
+                         arrivals_per_min=args.arrivals, seed=args.seed, noise=args.noise)
+    out = Path(args.out or f"results/schedule-{args.name}")
+    r = run_eval(cfg, out)
+    cols = ("decoded_pct", "inferred_pct", "inferences_per_s", "HOTA", "IDF1", "MOTA", "footfall_error_pct")
+    print(f"\nscenario {args.name}: {args.arrivals}/min arrivals, {args.minutes} min, render {r['render_s']} s")
+    print(f"{'policy':<10}" + "".join(f"{c:>20}" for c in cols))
+    for name, v in r["policies"].items():
+        print(f"{name:<10}" + "".join(f"{v[c]:>20}" for c in cols))
+    print("activity detector:", r["activity_detector"])
+    print(f"wrote {out}")
 
 
 def cmd_budget(args) -> None:
@@ -262,11 +315,27 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--mean-gap", type=float, default=120.0, help="mean seconds between faults")
     p.add_argument("--dashboard", type=int, default=8088, metavar="PORT")
+    p.add_argument("--external-metrics", metavar="URL",
+                   help="don't start a pipeline; score one already reading from the relay via its /metrics (e.g. DeepStream)")
     p.add_argument("--clip", action="append")
     p.add_argument("--sub-clip", action="append")
     p.add_argument("--out")
     _pipeline_args(p)
     p.set_defaults(fn=cmd_soak)
+
+    p = sub.add_parser("site-export", help="write the synthetic building as a site file for the DeepStream app")
+    p.add_argument("--out", default="site/site.yaml")
+    p.add_argument("--host", default="127.0.0.1", help="where the cameras (or the fault relay) are reachable")
+    p.add_argument("--port", type=int, default=9554, help="9554 = through the fault relay, 8554 = recorder direct")
+    p.add_argument("--from-render", help="use rendered clips (schedule-eval video dir) as file:// sources, with calibration")
+    p.add_argument("--path-prefix", help="where the rendered clips are mounted inside the container, e.g. /media/world")
+    p.set_defaults(fn=cmd_site_export)
+
+    p = sub.add_parser("audit", help="error bands for live reports from a full-rate recount of the same recordings")
+    p.add_argument("--live", required=True, help="live reports (JSON lines)")
+    p.add_argument("--recount", required=True, help="reports from re-running the recordings with --policy all")
+    p.add_argument("--quantile", type=float, default=90.0)
+    p.set_defaults(fn=cmd_audit)
 
     p = sub.add_parser("soak-report", help="summarise a soak directory")
     p.add_argument("dir")
@@ -280,6 +349,16 @@ def main() -> None:
     p.add_argument("--reid-noise", type=float, default=0.18, help="appearance embedding noise; higher = weaker ReID model")
     p.add_argument("--out")
     p.set_defaults(fn=cmd_analytics)
+
+    p = sub.add_parser("schedule-eval", help="compute-follows-people: scheduling policies vs accuracy on rendered video")
+    p.add_argument("--name", default="busy")
+    p.add_argument("--minutes", type=float, default=6.0)
+    p.add_argument("--warmup-min", type=float, default=4.0)
+    p.add_argument("--arrivals", type=float, default=15.0, help="visitors per minute")
+    p.add_argument("--seed", type=int, default=11)
+    p.add_argument("--noise", type=float, default=3.0, help="sensor noise (8-bit levels)")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_schedule_eval)
 
     from dataclasses import fields
 

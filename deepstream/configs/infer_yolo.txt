@@ -1,0 +1,31 @@
+# Person detector for nvinfer: YOLO11 exported to ONNX with DeepStream-Yolo, built to a TensorRT engine on first run.
+# Model files are produced on the GPU box by deepstream/export_model.sh.
+[property]
+gpu-id=0
+net-scale-factor=0.0039215697906911373
+model-color-format=0
+onnx-file=/models/yolo11n.onnx
+model-engine-file=/models/yolo11n_b30_fp16.engine
+labelfile-path=/models/labels.txt
+# batch size is set by the app to the camera count; the engine is built for the max
+batch-size=30
+network-mode=2
+num-detected-classes=80
+# the scheduler decides which frames reach the detector, so nvinfer runs on every frame it gets
+interval=0
+gie-unique-id=1
+process-mode=1
+network-type=0
+cluster-mode=2
+maintain-aspect-ratio=1
+symmetric-padding=1
+parse-bbox-func-name=NvDsInferParseYolo
+custom-lib-path=/opt/DeepStream-Yolo/nvdsinfer_custom_impl_Yolo/libnvdsinfer_custom_impl_Yolo.so
+engine-create-func-name=NvDsInferYoloCudaEngineGet
+# people only
+filter-out-class-ids=1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20;21;22;23;24;25;26;27;28;29;30;31;32;33;34;35;36;37;38;39;40;41;42;43;44;45;46;47;48;49;50;51;52;53;54;55;56;57;58;59;60;61;62;63;64;65;66;67;68;69;70;71;72;73;74;75;76;77;78;79
+
+[class-attrs-all]
+nms-iou-threshold=0.45
+pre-cluster-threshold=0.25
+topk=300

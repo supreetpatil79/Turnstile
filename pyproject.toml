@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "turnstile"
+version = "0.2.0"
+description = "Test bench and pipeline for building-scale CCTV analytics"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "pyyaml"]
+
+[project.optional-dependencies]
+bench = ["av>=14", "psutil", "motmetrics"]
+deepstream = ["prometheus-client", "paho-mqtt>=2"]
+dev = ["pytest", "pyflakes"]
+
+[tool.setuptools.packages.find]
+include = ["turnstile*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

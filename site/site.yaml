@@ -1,0 +1,222 @@
+site: synthetic-atrium
+fps: 25
+report_minutes: 15
+cameras:
+- id: cam01
+  url: file:///media/world/cam01.mp4
+  image_size:
+  - 640
+  - 360
+  image_to_floor:
+  - - 0.003125
+    - 0.014627715
+    - -0.355409077
+  - - -0.0
+    - 0.012103903
+    - 1.754150166
+  - - 0.0
+    - 0.000731386
+    - 0.032229546
+  position:
+  - 20.0
+  - 19.0
+  empty_bytes: 64.0
+- id: cam02
+  url: file:///media/world/cam02.mp4
+  image_size:
+  - 640
+  - 360
+  image_to_floor:
+  - - -0.0
+    - 0.005449355
+    - -0.980641059
+  - - 0.003125
+    - 0.008776629
+    - -0.613245446
+  - - 0.0
+    - 0.000731386
+    - 0.032229546
+  position:
+  - 5.0
+  - 12.0
+  empty_bytes: 64.0
+- id: cam03
+  url: file:///media/world/cam03.mp4
+  image_size:
+  - 640
+  - 360
+  image_to_floor:
+  - - 0.0
+    - 0.023806075
+    - 2.269822904
+  - - -0.003125
+    - 0.004388315
+    - 1.193377277
+  - - 0.0
+    - 0.000731386
+    - 0.032229546
+  position:
+  - 35.0
+  - 6.0
+  empty_bytes: 64.0
+- id: cam04
+  url: file:///media/world/cam04.mp4
+  image_size:
+  - 640
+  - 360
+  image_to_floor:
+  - - -0.0
+    - 0.019107918
+    - 0.385870458
+  - - 0.003125
+    - 0.003761825
+    - -0.667033755
+  - - 0.0
+    - 0.000683968
+    - 0.060539317
+  position:
+  - 25.0
+  - 5.5
+  empty_bytes: 65.0
+- id: cam05
+  url: file:///media/world/cam05.mp4
+  image_size:
+  - 640
+  - 360
+  image_to_floor:
+  - - -0.002008711
+    - 8.9693e-05
+    - 1.58190766
+  - - -0.002393889
+    - 0.017974022
+    - 0.773396317
+  - - -0.0
+    - 0.000731386
+    - 0.032229546
+  position:
+  - 2.0
+  - 23.0
+  empty_bytes: 64.0
+- id: cam06
+  url: file:///media/world/cam06.mp4
+  image_size:
+  - 640
+  - 360
+  image_to_floor:
+  - - -0.002008711
+    - 0.029165737
+    - 0.992849405
+  - - 0.002393889
+    - 0.017974022
+    - -0.758692569
+  - - 0.0
+    - 0.000731386
+    - 0.032229546
+  position:
+  - 38.0
+  - 23.0
+  empty_bytes: 66.0
+- id: cam07
+  url: file:///media/world/cam07.mp4
+  image_size:
+  - 640
+  - 360
+  image_to_floor:
+  - - 0.003125
+    - 0.00773237
+    - -0.963255113
+  - - -0.0
+    - -0.001175882
+    - 1.149112648
+  - - -0.0
+    - 0.000773237
+    - 0.003674489
+  position:
+  - 10.0
+  - 0.5
+  empty_bytes: 65.0
+- id: cam08
+  url: file:///media/world/cam08.mp4
+  image_size:
+  - 640
+  - 360
+  image_to_floor:
+  - - 0.003125
+    - 0.023197109
+    - -0.88976534
+  - - -0.0
+    - -0.001175882
+    - 1.149112648
+  - - -0.0
+    - 0.000773237
+    - 0.003674489
+  position:
+  - 30.0
+  - 0.5
+  empty_bytes: 65.0
+- id: cam09
+  url: file:///media/world/cam09.mp4
+  image_size:
+  - 640
+  - 360
+  image_to_floor:
+  - - 0.003125
+    - 0.014627715
+    - -0.355409077
+  - - -0.0
+    - 0.007349896
+    - 1.544658116
+  - - 0.0
+    - 0.000731386
+    - 0.032229546
+  position:
+  - 20.0
+  - 12.5
+  empty_bytes: 64.0
+doors:
+- name: north
+  a:
+  - 18.0
+  - 24.0
+  b:
+  - 22.0
+  - 24.0
+  inward:
+  - 0.0
+  - -1.0
+  count_offset_m: 1.5
+- name: west
+  a:
+  - 0.0
+  - 10.0
+  b:
+  - 0.0
+  - 14.0
+  inward:
+  - 1.0
+  - 0.0
+  count_offset_m: 1.5
+- name: east
+  a:
+  - 40.0
+  - 4.0
+  b:
+  - 40.0
+  - 8.0
+  inward:
+  - -1.0
+  - 0.0
+  count_offset_m: 1.5
+queue:
+  polygon:
+  - - 18.5
+    - 1.0
+  - - 21.5
+    - 1.0
+  - - 21.5
+    - 10.0
+  - - 18.5
+    - 10.0
+floor:
+  width: 40.0
+  depth: 24.0

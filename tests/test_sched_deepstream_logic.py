@@ -1,0 +1,152 @@
+import numpy as np
+
+from deepstream.app.logic import NS, FloorProjector, SourceState, TrackHub
+from turnstile.sched.activity import ActivityDetector, CameraScheduler, calibrate_empty
+from turnstile.site import analytics_config, clip_polygon, export_site
+from turnstile.world.layout import mall_atrium
+
+FPS = 25
+
+
+def _gop(n_gops, p_size, key_size=7000, gop=50):
+    for _ in range(n_gops):
+        yield key_size, True
+        for _ in range(gop - 1):
+            yield p_size, False
+
+
+def test_uncalibrated_detector_fails_open():
+    det = ActivityDetector(FPS)
+    assert all(det.update(s, k) for s, k in _gop(2, 64))
+
+
+def test_calibrated_detector_sleeps_when_empty_and_wakes_on_motion():
+    det = ActivityDetector(FPS, empty_bytes=64)
+    states = [det.update(s, k) for s, k in _gop(4, 64)]
+    assert not any(states[50:])
+    woke = [det.update(150, False) for _ in range(3)]
+    assert woke[-1]
+
+
+def test_detector_goes_back_to_sleep_after_hold():
+    det = ActivityDetector(FPS, empty_bytes=64)
+    for _ in range(10):
+        det.update(200, False)
+    assert det.active
+    for _ in range(int(4.5 * FPS)):
+        det.update(64, False)
+    assert not det.active
+
+
+def test_calibrate_empty_ignores_keyframes():
+    assert calibrate_empty([7000, 60, 64, 70, 7100], [True, False, False, False, True]) == 64
+
+
+def test_idle_camera_decodes_keyframes_only():
+    s = CameraScheduler(FPS, "activity", empty_bytes=64)
+    ds = [s.on_packet(sz, k) for sz, k in _gop(4, 64)]
+    assert sum(d.decode for d in ds) == 4 and sum(d.infer for d in ds) == 4
+
+
+def test_wake_mid_gop_decodes_the_backlog_and_infers_at_once():
+    s = CameraScheduler(FPS, "activity", empty_bytes=64)
+    for sz, k in _gop(2, 64):
+        s.on_packet(sz, k)
+    s.on_packet(7000, True)  # keyframe, decoded
+    for _ in range(20):
+        s.on_packet(64, False)  # idle P-frames, held back
+    decisions = [s.on_packet(400, False) for _ in range(3)]
+    first = next(d for d in decisions if d.decode)
+    assert first.decode > 20 and first.infer  # backlog + this frame, detector runs on it
+
+
+def test_tracker_hold_keeps_camera_awake_without_motion():
+    s = CameraScheduler(FPS, "activity", empty_bytes=64)
+    s.hold = True
+    ds = [s.on_packet(sz, k) for sz, k in _gop(2, 64)]
+    assert sum(d.infer for d in ds) >= 2 * 50 // 5 - 2
+
+
+def test_standard_policy_infers_every_fifth_frame():
+    s = CameraScheduler(FPS, "all")
+    ds = [s.on_packet(sz, k) for sz, k in _gop(2, 64)]
+    assert sum(d.decode for d in ds) == 100 and sum(d.infer for d in ds) == 20
+
+
+def test_source_state_ledger_and_gating():
+    st = SourceState("cam01", FPS, "activity", empty_bytes=64)
+    step = NS // FPS
+    pts = 0
+    for size, key in _gop(2, 64):
+        st.on_compressed(pts, size, key)
+        st.on_decoded(pts)
+        pts += step
+    pts += 10 * step  # ten frames never arrived
+    st.on_compressed(pts, 7000, True)
+    assert st.on_decoded(pts) is True
+    c = st.counts
+    assert c["received"] == 101 and c["lost_upstream"] == 10
+    assert c["skipped"] == 98  # idle: only the three keyframes pass
+
+
+def test_source_state_prefers_parser_over_depayloader():
+    st = SourceState("cam01", FPS, "all")
+    st.on_compressed(0, 7000, True, origin="depay")
+    st.on_compressed(NS // FPS, 64, False, origin="parser")
+    st.on_compressed(2 * NS // FPS, 64, False, origin="depay")  # ignored once a parser is seen
+    assert st.counts["received"] == 2
+
+
+def test_unknown_decoded_frame_passes():
+    st = SourceState("cam01", FPS, "activity", empty_bytes=64)
+    assert st.on_decoded(123456) is True
+
+
+def _site():
+    layout = mall_atrium()
+    return layout, export_site(layout, {c.name: f"rtsp://x/{c.name}_sub" for c in layout.cameras})
+
+
+def test_projector_matches_camera_model():
+    layout, site = _site()
+    cam = layout.cameras[0]
+    floor = np.array([20.0, 21.0])
+    foot, _ = cam.project(np.array([[*floor, 0.0]]))
+    foot = foot[0] * (640 / 1920)
+    got = FloorProjector(site).foot_to_floor("cam01", foot[0] - 10, foot[1] - 60, 20, 60)
+    assert np.allclose(got, floor, atol=1e-6)
+
+
+def test_track_hub_counts_one_person_seen_by_two_cameras_once():
+    _, site = _site()
+    hub = TrackHub(site, report_s=1e9)
+    t = 0.0
+    for y in np.linspace(24.5, 19.0, 30):  # walk in through the north door, seen by cam01 and cam09
+        hub.observe("cam01", 7, np.array([20.0, y]), t)
+        hub.observe("cam09", 3, np.array([20.05, y + 0.05]), t)
+        hub.tick(t)
+        t += 0.2
+    assert dict(hub.doors.ins) == {"north": 1}
+
+
+def test_track_hub_publishes_reports():
+    _, site = _site()
+    got = []
+    hub = TrackHub(site, report_s=1.0, publish=got.append)
+    for k in range(12):
+        hub.tick(k * 0.2)
+    assert got and "footfall_in" in got[0]
+
+
+def test_analytics_config_has_door_lines_and_queue():
+    _, site = _site()
+    cfg = analytics_config(site)
+    assert "[line-crossing-stream-0]" in cfg and "line-crossing-north=" in cfg
+    assert "[roi-filtering-stream-3]" in cfg
+
+
+def test_clip_polygon():
+    sq = np.array([[-10, -10], [50, -10], [50, 50], [-10, 50.0]])
+    out = clip_polygon(sq, 40, 30)
+    assert out[:, 0].min() >= 0 and out[:, 0].max() <= 39 and out[:, 1].max() <= 29
+    assert len(clip_polygon(np.array([[100, 100], [120, 100], [110, 120.0]]), 40, 30)) == 0
