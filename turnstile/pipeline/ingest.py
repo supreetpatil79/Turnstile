@@ -12,6 +12,7 @@ times its stages so a run can say where the time went:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import queue
 import random
@@ -38,7 +39,9 @@ class Frame:
 
 
 class Sink(Protocol):
-    def __call__(self, cam: str, pts_s: float | None, t_decoded: float, t_captured: float, image: np.ndarray) -> None: ...
+    def __call__(
+        self, cam: str, pts_s: float | None, t_decoded: float, t_captured: float, image: np.ndarray
+    ) -> None: ...
 
 
 @dataclass
@@ -93,10 +96,8 @@ class QueueSink:
             self.ledger.mark(cam, "dropped_queue")
             return
         # drop-oldest: evict the stalest queued frame to make room for this one
-        try:
+        with contextlib.suppress(queue.Empty):
             self.ledger.mark(self.q.get_nowait().cam, "dropped_queue")
-        except queue.Empty:
-            pass
         try:
             self.q.put_nowait(item)
         except queue.Full:
@@ -110,6 +111,7 @@ class CameraReader(threading.Thread):
         super().__init__(name=f"reader-{cam}", daemon=True)
         self.cam, self.url, self.sink, self.ledger, self.stop, self.opts = cam, url, sink, ledger, stop, opts
         self.sample_period = 1.0 / opts.sample_fps if opts.sample_fps > 0 else 0.0
+        self._decoded_once = False
         w, h = opts.size
         self._reformat = {"width": w, "height": h, "format": "rgb24"}
         if opts.interpolation:
@@ -120,7 +122,10 @@ class CameraReader(threading.Thread):
         return frame.to_ndarray(**self._reformat)
 
     def _open(self):
-        kw: dict = {"options": {"rtsp_transport": "tcp"}, "timeout": (self.opts.open_timeout_s, self.opts.read_timeout_s)}
+        kw: dict = {
+            "options": {"rtsp_transport": "tcp"},
+            "timeout": (self.opts.open_timeout_s, self.opts.read_timeout_s),
+        }
         if self.opts.hwaccel:
             from av.codec.hwaccel import HWAccel
 
@@ -134,7 +139,7 @@ class CameraReader(threading.Thread):
         while not self.stop.is_set():
             try:
                 container = self._open()
-            except Exception as e:  # noqa: BLE001 - any open failure means the camera is unreachable
+            except Exception as e:
                 down_since = down_since or time.monotonic()
                 wait = backoff.next()
                 log.warning("%s: open failed (%s), retry in %.2fs", self.cam, e, wait)
@@ -147,15 +152,20 @@ class CameraReader(threading.Thread):
             seen = True
             backoff.reset()
             try:
-                self._consume(container)
-            except Exception as e:  # noqa: BLE001
+                self._consume(container, rejoin=self._decoded_once)
+            except Exception as e:
                 log.warning("%s: stream error (%s)", self.cam, e)
             finally:
                 container.close()
             if not self.stop.is_set():
                 down_since = time.monotonic()
 
-    def _consume(self, container) -> None:
+    def _consume(self, container, rejoin: bool = False) -> None:
+        """Decode until the stream ends or errors.
+
+        `rejoin`: this is a reconnect. Frames before the first keyframe are then lost to the outage
+        and charged as such; on the very first connection they predate the session and are not counted.
+        """
         stream = container.streams.video[0]
         cc = stream.codec_context
         cc.thread_type = "AUTO"
@@ -179,12 +189,13 @@ class CameraReader(threading.Thread):
                 return
             if not synced:
                 if not packet.is_keyframe:
-                    # undecodable until the next keyframe: these frames arrived but are lost to us
-                    if packet.size:
+                    # undecodable until the next keyframe
+                    if packet.size and rejoin:
                         self.ledger.mark(self.cam, "lost_upstream")
                     t_prev = pc()
                     continue
                 synced = True
+                self._decoded_once = True
             try:
                 frames = packet.decode()
                 errors = 0
@@ -224,9 +235,10 @@ class CameraReader(threading.Thread):
             t_prev = pc()
 
 
-def start_readers(urls: dict[str, str], sink: Sink, ledger: Ledger, stop: threading.Event, opts: ReaderOptions) -> list[CameraReader]:
+def start_readers(
+    urls: dict[str, str], sink: Sink, ledger: Ledger, stop: threading.Event, opts: ReaderOptions
+) -> list[CameraReader]:
     readers = [CameraReader(cam, url, sink, ledger, stop, opts) for cam, url in urls.items()]
     for r in readers:
         r.start()
     return readers
-

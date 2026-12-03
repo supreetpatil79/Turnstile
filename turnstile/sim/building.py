@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
-import sys
 import subprocess
+import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 log = logging.getLogger("turnstile.building")
 
@@ -17,8 +20,14 @@ CONFIG = Path(__file__).with_name("mediamtx.yml")
 
 
 class Building:
-    def __init__(self, clips: list[Path], cams: int, rtsp_port: int = 8554, api: str = "http://127.0.0.1:9997",
-                 sub_clips: list[Path] | None = None):
+    def __init__(
+        self,
+        clips: list[Path],
+        cams: int,
+        rtsp_port: int = 8554,
+        api: str = "http://127.0.0.1:9997",
+        sub_clips: list[Path] | None = None,
+    ):
         """`sub_clips` (same length/GOP as `clips`) adds a camNN_sub substream per camera."""
         if not clips:
             raise ValueError("need at least one clip")
@@ -28,6 +37,7 @@ class Building:
         self.rtsp_port = rtsp_port
         self.api = api
         self._server: subprocess.Popen | None = None
+        self._config_path: Path | None = None
         self._publishers: list[subprocess.Popen] = []
 
     @staticmethod
@@ -45,38 +55,62 @@ class Building:
             names |= {f"{n}_sub" for n in names}
         return names
 
-    def start(self, ready_timeout_s: float | None = None) -> "Building":
+    def start(self, ready_timeout_s: float | None = None) -> Building:
         try:
             return self._start(ready_timeout_s or max(20.0, 0.6 * self.cams))
         except BaseException:
             self.stop()  # never leave orphaned cameras or a recorder behind
             raise
 
-    def _start(self, ready_timeout_s: float) -> "Building":
+    def _start(self, ready_timeout_s: float) -> Building:
         if not self._api_up():
             if not shutil.which("mediamtx"):
                 raise RuntimeError("mediamtx not found; brew install mediamtx")
-            self._server = subprocess.Popen(["mediamtx", str(CONFIG)])
+            self._server = subprocess.Popen(["mediamtx", str(self._write_config())])
             self._wait(self._api_up, 10.0, "mediamtx API")
 
         for i in range(self.cams):
             self._publishers.append(subprocess.Popen(self._camera_cmd(i)))
 
-        self._wait(lambda: self.ready_count() >= len(self._paths()), ready_timeout_s, f"{len(self._paths())} camera streams")
+        self._wait(
+            lambda: self.ready_count() >= len(self._paths()), ready_timeout_s, f"{len(self._paths())} camera streams"
+        )
         log.info("building up: %d cameras on rtsp://127.0.0.1:%d/camNN", self.cams, self.rtsp_port)
         return self
+
+    def _write_config(self) -> Path:
+        """The recorder's config for this building's ports (the template hard-codes the defaults)."""
+        api_host_port = urlsplit(self.api).netloc
+        text = CONFIG.read_text()
+        text = text.replace("rtspAddress: :8554", f"rtspAddress: :{self.rtsp_port}")
+        text = text.replace("apiAddress: 127.0.0.1:9997", f"apiAddress: {api_host_port}")
+        fd, name = tempfile.mkstemp(prefix="mediamtx-", suffix=".yml")
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        self._config_path = Path(name)
+        return self._config_path
 
     def _camera_cmd(self, i: int) -> list[str]:
         clip = self.clips[i % len(self.clips)]
         # stagger start points so cameras don't hit keyframes in lockstep
         cmd = [
-            sys.executable, "-m", "turnstile.sim.camera", "--clip", str(clip),
-            "--url", f"rtsp://127.0.0.1:{self.rtsp_port}/{self.cam_name(i)}",
-            "--start-frame", str(i * 37),
+            sys.executable,
+            "-m",
+            "turnstile.sim.camera",
+            "--clip",
+            str(clip),
+            "--url",
+            f"rtsp://127.0.0.1:{self.rtsp_port}/{self.cam_name(i)}",
+            "--start-frame",
+            str(i * 37),
         ]
         if self.sub_clips:
-            cmd += ["--clip", str(self.sub_clips[i % len(self.sub_clips)]),
-                    "--url", f"rtsp://127.0.0.1:{self.rtsp_port}/{self.cam_name(i)}_sub"]
+            cmd += [
+                "--clip",
+                str(self.sub_clips[i % len(self.sub_clips)]),
+                "--url",
+                f"rtsp://127.0.0.1:{self.rtsp_port}/{self.cam_name(i)}_sub",
+            ]
         return cmd
 
     def kill_camera(self, i: int) -> None:
@@ -106,11 +140,14 @@ class Building:
             self._server.terminate()
             self._server.wait(5)
             self._server = None
+        if self._config_path:
+            self._config_path.unlink(missing_ok=True)
+            self._config_path = None
 
-    def __enter__(self):
+    def __enter__(self) -> Building:
         return self.start()
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         self.stop()
 
     def ready_count(self) -> int:
