@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calibrate __CAM__</title>
+<style>
+  :root { --bg: #f7f7f5; --panel: #fff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e3de; --accent: #2f7d5b; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #141413; --panel: #1d1d1b; --ink: #ecece8; --muted: #9a9a94; --line: #2e2e2b; --accent: #4fae84; --bad: #ef5a50; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+  .stage { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
+  .stage img { width: 100%; display: block; cursor: crosshair; }
+  .pin { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #fff; background: var(--accent); border-radius: 50%; pointer-events: none; }
+  .pin span { position: absolute; left: 12px; top: -6px; color: #fff; font-size: 12px; text-shadow: 0 0 3px #000; white-space: nowrap; }
+  aside { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; align-self: start; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 8px 0; }
+  td, th { padding: 4px; border-bottom: 1px solid var(--line); text-align: right; }
+  td:first-child, th:first-child { text-align: left; }
+  input { width: 56px; padding: 3px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); }
+  button { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .bad { color: var(--bad); }
+  #status { margin-top: 8px; color: var(--muted); min-height: 1.4em; }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <h1>Calibrate __CAM__</h1>
+    <div class="sub">Click a point on the floor, then type where it is on the floor plan in metres. Four or more points, spread across the view.</div>
+    <div class="stage" id="stage"><img id="img" src="data:image/jpeg;base64,__IMAGE__" alt="frame from __CAM__"></div>
+  </section>
+  <aside>
+    <table id="pts"><tr><th>#</th><th>u</th><th>v</th><th>x (m)</th><th>y (m)</th><th>err (m)</th><th></th></tr></table>
+    <button id="solve">Fit</button> <button id="save" class="primary" disabled>Save to site file</button>
+    <div id="status"></div>
+  </aside>
+</main>
+<script>
+const W = __W__, H = __H__;
+const img = document.getElementById("img"), stage = document.getElementById("stage");
+let pts = [], fitted = null;
+
+img.addEventListener("click", e => {
+  const r = img.getBoundingClientRect();
+  pts.push({ u: (e.clientX - r.left) / r.width * W, v: (e.clientY - r.top) / r.height * H, x: "", y: "" });
+  render();
+  document.querySelectorAll("#pts input")[2 * (pts.length - 1)].focus();
+});
+
+function render() {
+  stage.querySelectorAll(".pin").forEach(p => p.remove());
+  const rows = pts.map((p, i) => {
+    const pin = document.createElement("div");
+    pin.className = "pin";
+    pin.style.left = (p.u / W * 100) + "%"; pin.style.top = (p.v / H * 100) + "%";
+    pin.innerHTML = `<span>${i + 1}</span>`;
+    stage.appendChild(pin);
+    const err = fitted ? fitted.residual_m[i] : null;
+    return `<tr><td>${i + 1}</td><td>${p.u.toFixed(0)}</td><td>${p.v.toFixed(0)}</td>
+      <td><input data-i="${i}" data-k="x" value="${p.x}" inputmode="decimal"></td>
+      <td><input data-i="${i}" data-k="y" value="${p.y}" inputmode="decimal"></td>
+      <td class="${err > 0.3 ? "bad" : ""}">${err == null ? "–" : err.toFixed(2)}</td>
+      <td><button data-del="${i}" aria-label="remove point ${i + 1}">×</button></td></tr>`;
+  });
+  document.getElementById("pts").innerHTML = "<tr><th>#</th><th>u</th><th>v</th><th>x (m)</th><th>y (m)</th><th>err (m)</th><th></th></tr>" + rows.join("");
+  document.querySelectorAll("#pts input").forEach(inp => inp.addEventListener("input", () => { pts[inp.dataset.i][inp.dataset.k] = inp.value; fitted = null; document.getElementById("save").disabled = true; }));
+  document.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", () => { pts.splice(+b.dataset.del, 1); fitted = null; render(); }));
+}
+
+function payload() {
+  return { points: pts.filter(p => p.x !== "" && p.y !== "").map(p => ({ u: p.u, v: p.v, x: parseFloat(p.x), y: parseFloat(p.y) })) };
+}
+
+async function post(path) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload()) });
+  return [r.ok, await r.json()];
+}
+
+document.getElementById("solve").addEventListener("click", async () => {
+  const [ok, res] = await post("/solve");
+  const st = document.getElementById("status");
+  if (!ok) { st.textContent = res.error; return; }
+  fitted = res; render();
+  st.textContent = `${res.n} points, RMS ${res.rms_m} m` + (res.rms_m > 0.3 ? " — check the red point(s)" : "");
+  document.getElementById("save").disabled = false;
+});
+
+document.getElementById("save").addEventListener("click", async () => {
+  const [ok, res] = await post("/save");
+  document.getElementById("status").textContent = ok ? `saved to ${res.saved}` : res.error;
+});
+</script>
+</body>
+</html>
