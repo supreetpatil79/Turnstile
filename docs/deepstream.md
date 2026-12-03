@@ -15,14 +15,14 @@ nvinfer builds the TensorRT engine from the ONNX on first start (a few minutes) 
 Rendered footage with ground truth (people included), from any machine:
 
 ```bash
-python -m turnstile schedule-eval --name busy           # results/schedule-busy/video/camNN.mp4
-python -m turnstile site-export --from-render results/schedule-busy/video --path-prefix /media/world --out site/site.yaml
+turnstile schedule-eval --name busy           # results/schedule-busy/video/camNN.mp4
+turnstile site-export --from-render results/schedule-busy/video --path-prefix /media/world --out site/site.yaml
 ```
 
-Or live cameras through the fault relay (`python -m turnstile building --cams 9` and `python -m turnstile relay ...` on the host):
+Or live cameras through the fault relay (`turnstile building --cams 9` and `turnstile relay ...` on the host):
 
 ```bash
-python -m turnstile site-export --host <host-ip> --port 9554 --out site/site.yaml
+turnstile site-export --host <host-ip> --port 9554 --out site/site.yaml
 ```
 
 For a real building, write `site/site.yaml` by hand: one entry per camera with its substream URL and image-to-floor homography (four floor points marked in the image are enough), the doors and the queue zone.
@@ -44,7 +44,7 @@ Compare the standard pipeline with compute-follows-people by restarting with `--
 With the pipeline reading from the relay (`site-export --port 9554`), on the host:
 
 ```bash
-python -m turnstile soak --cams 9 --hours 72 --stream sub --external-metrics http://localhost:9108/metrics
+turnstile soak --cams 9 --hours 72 --stream sub --external-metrics http://localhost:9108/metrics
 ```
 
 The soak report attributes every lost frame to a scheduled fault or calls it unexplained, and records memory, threads and file handles from the pipeline's own process metrics.

@@ -86,7 +86,7 @@ Without cross-camera identity, a building with overlapping cameras reports 70% m
 What is still weak, and said plainly:
 
 - **Footfall error grows with crowding**: +6% in the first 15-minute window, +18% during the rush. Identity swaps at doorways under density.
-- **Queue wait time fails when the queue saturates.** True waits reach ~6 minutes; identities fragment in a long, still line, so measured waits are split and the median error is ~150 s. Queue *length* stays within ~1.5 people, so the fix is to stop following individuals: estimate wait with Little's law (wait = mean queue length / service rate, with service rate counted at the counter line).
+- **Queue wait time is still weak when the queue saturates.** True waits reach ~6 minutes, and identities fragment in a long, still line (48-63 measured visits per window against 29-37 real ones). Stitching tracks lost inside the lane and estimating wait by Little's law cut the mean error from ~157 s to ~118 s: better, not solved. Queue *length* stays within ~1.2 people; what remains wrong is the departure rate, still inflated by fragments. Next: count service completions at the counter line instead of zone exits.
 - **ReID did not improve footfall here** (+11.6% vs +8.3%): door counting depends on short-range continuity, which position already gives. ReID earns its place on unique visitors and dwell across the building (purer identities, better occupancy), not on door counts.
 - The detector and the ReID embeddings are simulated. Their failure modes are modelled, not measured; the next step is real detections on real multi-camera footage.
 
