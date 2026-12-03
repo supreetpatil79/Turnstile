@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turnstile ledger</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e3de;
+    --processed: #2f7d5b; --skipped: #9aa5b1; --dropped_queue: #d08a2a; --dropped_stale: #c45a2c; --lost_upstream: #b3261e;
+    --fault: rgba(179, 38, 30, 0.10);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --panel: #1d1d1b; --ink: #ecece8; --muted: #9a9a94; --line: #2e2e2b;
+      --processed: #4fae84; --skipped: #6f7b87; --dropped_queue: #e3a447; --dropped_stale: #e07a4c; --lost_upstream: #ef5a50;
+      --fault: rgba(239, 90, 80, 0.14);
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: 0.01em; }
+  .sub { color: var(--muted); }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .kpi .v { font-size: 22px; font-variant-numeric: tabular-nums; }
+  .kpi .l { color: var(--muted); font-size: 12px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 16px; }
+  h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  canvas { width: 100%; height: 220px; display: block; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 5px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .bar { display: flex; height: 10px; width: 160px; border-radius: 3px; overflow: hidden; background: var(--line); margin-left: auto; }
+  .scroll { overflow-x: auto; }
+  .bad { color: var(--lost_upstream); }
+  .stages { display: grid; grid-template-columns: max-content 1fr max-content; gap: 6px 10px; align-items: center; }
+  .stages .track { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .stages .fill { height: 100%; background: var(--processed); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Turnstile</h1><span class="sub">every frame accounted for</span>
+    <span class="sub" id="status"></span>
+  </header>
+
+  <div class="kpis" id="kpis"></div>
+
+  <section>
+    <h2>Where frames went, per second</h2>
+    <canvas id="flow"></canvas>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <section>
+    <h2>Cameras, last 60 s</h2>
+    <div class="scroll"><table id="cams"></table></div>
+  </section>
+
+  <section>
+    <h2>Time per frame by stage</h2>
+    <div class="stages" id="stages"></div>
+  </section>
+</main>
+<script>
+const OUT = ["processed", "skipped", "dropped_queue", "dropped_stale", "lost_upstream"];
+const LABEL = { processed: "processed", skipped: "skipped on purpose", dropped_queue: "queue full", dropped_stale: "too old", lost_upstream: "lost upstream" };
+const css = n => getComputedStyle(document.documentElement).getPropertyValue("--" + n).trim();
+const fmt = (v, d = 0) => v == null ? "–" : Number(v).toLocaleString(undefined, { maximumFractionDigits: d });
+
+document.getElementById("legend").innerHTML = OUT.map(k => `<span><i style="background:var(--${k})"></i>${LABEL[k]}</span>`).join("");
+
+// frames skipped on purpose (sampling) are not a failure; measure against what we meant to process
+function wantedPct(t) {
+  const wanted = (t.received || 0) + (t.lost_upstream || 0) - (t.skipped || 0);
+  return wanted > 0 ? fmt(100 * t.processed / wanted, 2) + "%" : "–";
+}
+
+function kpis(s) {
+  const t = s.latest.totals || {}, h = s.history.at(-1) || {};
+  const items = [
+    [fmt(t.processed_fps, 1), "frames/s processed"],
+    [wantedPct(t), "of frames meant for detection processed"],
+    [fmt(t.max_lag_s, 2) + " s", "worst camera lag"],
+    [fmt(t.p99_ms) + " ms", "p99 capture → processed"],
+    [fmt(h.queue), "queued"],
+    [fmt(t.reconnects), "reconnects"],
+    [fmt(h.rss_mb) + " MB", "memory"],
+  ];
+  document.getElementById("kpis").innerHTML = items.map(([v, l]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+  const up = Math.round(Date.now() / 1000 - s.started);
+  document.getElementById("status").textContent = `up ${Math.floor(up / 3600)}h ${Math.floor(up / 60) % 60}m ${up % 60}s`;
+}
+
+function flow(s) {
+  const c = document.getElementById("flow"), dpr = devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  const hist = s.history.filter(x => Object.keys(x.rates).length);
+  if (!hist.length) return;
+  const tot = hist.map(x => OUT.map(k => Object.values(x.rates).reduce((a, r) => a + r[k], 0)));
+  const ymax = Math.max(1, ...tot.map(r => r.reduce((a, b) => a + b, 0))) * 1.1;
+  const pad = { l: 44, r: 8, t: 8, b: 20 }, w = W - pad.l - pad.r, h = H - pad.t - pad.b;
+  const t0 = hist[0].t, t1 = hist.at(-1).t, span = Math.max(1, t1 - t0);
+  const X = t => pad.l + (t - t0) / span * w, Y = v => pad.t + h - v / ymax * h;
+  // fault windows from the relay's event log, shaded behind the flow
+  const open = {}, windows = [];
+  for (const e of s.events) {
+    const key = JSON.stringify([e.at, e.fault, e.cams]);
+    if (e.event === "fault_start") open[key] = e;
+    else if (e.event === "fault_end" && open[key]) { windows.push([open[key], e.wall]); delete open[key]; }
+  }
+  for (const e of Object.values(open)) windows.push([e, t1]);
+  windows.forEach(([e, end], i) => {
+    if (end < t0 || e.wall > t1) return;
+    const a = X(Math.max(t0, e.wall)), b = X(Math.min(t1, end));
+    g.fillStyle = css("fault");
+    g.fillRect(a, pad.t, Math.max(2, b - a), h);
+    if (b - a < 36) return;  // too narrow to label
+    g.save(); g.fillStyle = css("lost_upstream"); g.font = "10px system-ui";
+    g.fillText(`${e.fault} ${Array.isArray(e.cams) ? e.cams.join(",") : "all"}`, a + 3, pad.t + 10 + 12 * (i % 4)); g.restore();
+  });
+  // stacked areas
+  const base = hist.map(() => 0);
+  OUT.forEach((k, i) => {
+    g.beginPath();
+    hist.forEach((x, j) => { const y = Y(base[j] + tot[j][i]); j ? g.lineTo(X(x.t), y) : g.moveTo(X(x.t), y); });
+    for (let j = hist.length - 1; j >= 0; j--) g.lineTo(X(hist[j].t), Y(base[j]));
+    g.closePath(); g.fillStyle = css(k); g.fill();
+    hist.forEach((_, j) => base[j] += tot[j][i]);
+  });
+  g.fillStyle = css("muted"); g.font = "11px system-ui";
+  for (let k = 0; k <= 4; k++) { const v = ymax * k / 4; g.fillText(fmt(v), 4, Y(v) + 4); }
+  g.fillText(`${Math.round(span)} s`, W - 40, H - 4);
+}
+
+function cams(s) {
+  const recent = s.history.slice(-60), names = Object.keys(s.latest.cams || {});
+  const rows = names.map(cam => {
+    const sums = Object.fromEntries(OUT.map(k => [k, recent.reduce((a, x) => a + ((x.rates[cam] || {})[k] || 0), 0)]));
+    const all = OUT.reduce((a, k) => a + sums[k], 0) || 1;
+    const wanted = (all - sums.skipped) || 1;
+    const bar = OUT.map(k => `<span style="width:${100 * sums[k] / all}%;background:var(--${k})"></span>`).join("");
+    const r = s.latest.cams[cam];
+    const pct = 100 * sums.processed / wanted;
+    return `<tr><td>${cam}</td><td class="${pct < 95 ? "bad" : ""}">${fmt(pct, 1)}%</td><td>${fmt(sums.lost_upstream)}</td>
+      <td>${fmt(sums.dropped_queue + sums.dropped_stale)}</td><td>${fmt(r.lag_s, 2)}</td><td>${fmt(r.p99_ms)}</td><td>${fmt(r.reconnects)}</td>
+      <td><div class="bar">${bar}</div></td></tr>`;
+  });
+  document.getElementById("cams").innerHTML =
+    `<tr><th>camera</th><th>processed</th><th>lost</th><th>shed</th><th>lag s</th><th>p99 ms</th><th>reconnects</th><th></th></tr>` + rows.join("");
+}
+
+function stages(s) {
+  const st = s.latest.stages || {};
+  const keys = Object.keys(st).filter(k => k.endsWith("_ms_per_frame") && !k.startsWith("wait"));
+  const max = Math.max(0.001, ...keys.map(k => st[k]));
+  document.getElementById("stages").innerHTML = keys.map(k =>
+    `<span>${k.replace("_ms_per_frame", "")}</span><div class="track"><div class="fill" style="width:${100 * st[k] / max}%"></div></div><span>${fmt(st[k], 2)} ms</span>`
+  ).join("") || `<span class="sub">no samples yet</span>`;
+}
+
+async function tick() {
+  try {
+    const s = await (await fetch("/api/state", { cache: "no-store" })).json();
+    if (s.latest && s.latest.cams) { kpis(s); flow(s); cams(s); stages(s); }
+  } catch (e) { document.getElementById("status").textContent = "disconnected"; }
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

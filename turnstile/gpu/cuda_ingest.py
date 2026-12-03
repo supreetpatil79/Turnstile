@@ -1,0 +1,117 @@
+"""GPU-resident ingest for NVIDIA boxes: NVDEC decode -> CUDA tensor -> resize -> batched detector.
+
+Frames never visit host memory:
+
+    RTSP packets (CPU, tiny) -> NVDEC (PyAV hwaccel=cuda, is_hw_owned) -> NV12 planes via DLPack
+    -> torch CUDA tensors -> NV12->RGB + resize on GPU -> one bounded GPU queue -> batch -> TensorRT
+
+The CPU baseline spends most of its time in colour conversion and resize (see
+README findings); here that work moves to the GPU, and the decode itself moves to
+NVDEC, which is separate silicon from the CUDA cores the detector uses.
+
+Status: written against PyAV 14+ and PyTorch 2.x, not yet run. Verify each layer with
+`scripts/check_gpu.py` on the 4070 before benchmarking.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+
+import torch
+import torch.nn.functional as F
+
+from ..pipeline.ingest import CameraReader, ReaderOptions
+from ..pipeline.ledger import Ledger
+
+log = logging.getLogger("turnstile.gpu")
+
+# BT.709 limited-range YUV -> RGB (HD cameras); BT.601 differs slightly in the chroma terms
+_YUV2RGB_709 = torch.tensor([[1.1644, 0.0, 1.7927], [1.1644, -0.2132, -0.5329], [1.1644, 2.1124, 0.0]])
+
+
+def nv12_to_rgb(y: torch.Tensor, uv: torch.Tensor, out_hw: tuple[int, int]) -> torch.Tensor:
+    """y: (H, W) uint8, uv: (H/2, W) uint8 interleaved -> (3, h, w) float in [0, 1], on y.device."""
+    h, w = out_hw
+    yf = y.float().unsqueeze(0).unsqueeze(0)  # 1,1,H,W
+    uvf = uv.view(uv.shape[0], -1, 2).permute(2, 0, 1).float().unsqueeze(0)  # 1,2,H/2,W/2
+    # resize luma and chroma straight to the detector size: never build a full-res RGB frame
+    yr = F.interpolate(yf, size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+    uvr = F.interpolate(uvf, size=(h, w), mode="bilinear", align_corners=False)[0]
+    yuv = torch.stack([yr - 16.0, uvr[0] - 128.0, uvr[1] - 128.0])  # 3,h,w
+    m = _YUV2RGB_709.to(yuv.device)
+    rgb = torch.einsum("ij,jhw->ihw", m, yuv) / 255.0
+    return rgb.clamp_(0.0, 1.0)
+
+
+class CudaReader(CameraReader):
+    """CameraReader whose frames stay on the GPU. The sink receives a (3, h, w) CUDA tensor."""
+
+    def _open(self):
+        import av
+        from av.codec.hwaccel import HWAccel
+
+        return av.open(
+            self.url,
+            options={"rtsp_transport": "tcp"},
+            timeout=(self.opts.open_timeout_s, self.opts.read_timeout_s),
+            hwaccel=HWAccel(device_type="cuda", allow_software_fallback=False, is_hw_owned=True),
+        )
+
+    def _convert(self, frame) -> torch.Tensor:
+        y = torch.from_dlpack(frame.planes[0])
+        uv = torch.from_dlpack(frame.planes[1])
+        w, h = self.opts.size
+        return nv12_to_rgb(y, uv, (h, w))
+
+
+class GpuQueue:
+    """Bounded queue of GPU tensors; workers stack a batch with one torch.stack (no host copies)."""
+
+    def __init__(self, ledger: Ledger, maxsize: int = 256):
+        self.q: queue.Queue = queue.Queue(maxsize=maxsize)
+        self.ledger = ledger
+
+    def __call__(self, cam, pts_s, t_decoded, t_captured, image) -> None:
+        try:
+            self.q.put_nowait((None, cam, t_captured, image))
+        except queue.Full:
+            self.ledger.mark(cam, "dropped_queue")
+
+    def get(self, timeout: float):
+        return self.q.get(timeout=timeout)
+
+    def release(self, slot) -> None:
+        pass
+
+    def qsize(self) -> int:
+        return self.q.qsize()
+
+
+class TrtDetector:
+    """TensorRT engine through Ultralytics; takes a list of (3, h, w) CUDA tensors.
+
+    Build the engine on the target GPU (engines are not portable between GPUs):
+        python scripts/export_trt.py --weights yolo11n.pt --batch 32 --imgsz 384 640
+    """
+
+    def __init__(self, engine: str, imgsz: tuple[int, int] = (384, 640)):
+        from ultralytics import YOLO
+
+        self.model = YOLO(engine, task="detect")
+        self.imgsz = imgsz
+        self.lock = threading.Lock()
+
+    def __call__(self, images):
+        batch = torch.stack(images)  # B,3,h,w on GPU, already in [0, 1]
+        with self.lock:
+            results = self.model.predict(batch, classes=[0], imgsz=self.imgsz, verbose=False, half=True)
+        return [r.boxes.xyxy for r in results]
+
+
+def start_cuda_readers(urls: dict[str, str], sink, ledger: Ledger, stop: threading.Event, opts: ReaderOptions) -> list[CudaReader]:
+    readers = [CudaReader(cam, url, sink, ledger, stop, opts) for cam, url in urls.items()]
+    for r in readers:
+        r.start()
+    return readers

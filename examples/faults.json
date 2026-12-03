@@ -1,0 +1,5 @@
+[
+  {"at": 8,  "for": 6, "fault": "down",      "cams": ["cam02"]},
+  {"at": 10, "for": 4, "fault": "stall",     "cams": ["cam03"]},
+  {"at": 20, "for": 6, "fault": "bandwidth", "mbps": 1.5, "cams": ["cam04"]}
+]
