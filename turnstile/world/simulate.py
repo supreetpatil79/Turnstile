@@ -15,6 +15,7 @@ from true positions with the same counting code.
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -29,6 +30,8 @@ from ..analytics.tracker import CameraTracker, TrackerParams
 from .crowd import Crowd, CrowdParams
 from .layout import Layout, mall_atrium
 from .sensors import SensorParams, Sensors
+
+log = logging.getLogger(__name__)
 
 ESTIMATORS = ("per_camera", "position", "reid")
 
@@ -55,13 +58,18 @@ class Measures:
         self.qlen: list[int] = []
 
     def update(self, t: float, keys: list, xy: np.ndarray) -> None:
-        self.doors.update(zip(keys, xy))
+        self.doors.update(zip(keys, xy, strict=True))
         self.qlen.append(self.queue.update(t, keys, xy))
-        inside = (xy[:, 0] > 0) & (xy[:, 0] < self.layout.width) & (xy[:, 1] > 0) & (xy[:, 1] < self.layout.depth) if len(xy) else []
+        inside: np.ndarray = (
+            (xy[:, 0] > 0) & (xy[:, 0] < self.layout.width) & (xy[:, 1] > 0) & (xy[:, 1] < self.layout.depth)
+            if len(xy)
+            else np.zeros(0, dtype=bool)
+        )
         self.occ.append(int(np.sum(inside)))
 
     def report(self, window_start_min: float, window_min: float) -> dict:
         ins, outs = self.doors.take()
+        littles = self.queue.littles_wait()
         waits = self.queue.take()
         occ, ql = self.occ, self.qlen
         self.occ, self.qlen = [], []
@@ -77,6 +85,8 @@ class Measures:
             "queue_len_max": int(max(ql)) if ql else 0,
             "queue_time_median_s": round(float(np.median(waits)), 1) if waits else None,
             "queue_time_p90_s": round(float(np.percentile(waits, 90)), 1) if waits else None,
+            "queue_time_mean_s": round(float(np.mean(waits)), 1) if waits else None,
+            "queue_time_littles_s": round(littles, 1) if littles else None,
             "queue_visits": len(waits),
         }
 
@@ -126,9 +136,8 @@ def simulate(cfg: SimConfig, layout: Layout | None = None, progress: bool = True
             row = {name: m.report(start, cfg.report_min) for name, m in measures.items()}
             reports.append(row)
             if progress:
-                print(f"  t={(k + 1) * dt / 60:5.1f} min  in-building {len(crowd.visitors):3d}  "
-                      f"footfall truth {row['truth']['footfall_in_total']:4d} | per_camera {row['per_camera']['footfall_in_total']:4d} "
-                      f"| position {row['position']['footfall_in_total']:4d} | reid {row['reid']['footfall_in_total']:4d}", flush=True)
+                counts = " | ".join(f"{name} {row[name]['footfall_in_total']:4d}" for name in ("truth", *ESTIMATORS))
+                log.info("t=%5.1f min, in building %3d, footfall: %s", (k + 1) * dt / 60, len(crowd.visitors), counts)
 
     visitors = crowd.finished + crowd.visitors
     return {
@@ -148,11 +157,26 @@ def score(reports: list[dict], fusions: dict[str, Fusion], visitors, per_camera_
     truth_in = sum(r["truth"]["footfall_in_total"] for r in reports)
     for name in ESTIMATORS:
         est_in = sum(r[name]["footfall_in_total"] for r in reports)
-        per_window = [abs(r[name]["footfall_in_total"] - r["truth"]["footfall_in_total"]) / max(1, r["truth"]["footfall_in_total"]) for r in reports]
+        per_window = [
+            abs(r[name]["footfall_in_total"] - r["truth"]["footfall_in_total"])
+            / max(1, r["truth"]["footfall_in_total"])
+            for r in reports
+        ]
         q_err = [abs(r[name]["queue_len_mean"] - r["truth"]["queue_len_mean"]) for r in reports]
-        occ_err = [abs(r[name]["occupancy_mean"] - r["truth"]["occupancy_mean"]) / max(1.0, r["truth"]["occupancy_mean"]) for r in reports]
-        wait_err = [abs(r[name]["queue_time_median_s"] - r["truth"]["queue_time_median_s"])
-                    for r in reports if r[name]["queue_time_median_s"] is not None and r["truth"]["queue_time_median_s"] is not None]
+        occ_err = [
+            abs(r[name]["occupancy_mean"] - r["truth"]["occupancy_mean"]) / max(1.0, r["truth"]["occupancy_mean"])
+            for r in reports
+        ]
+        wait_err = [
+            abs(r[name]["queue_time_median_s"] - r["truth"]["queue_time_median_s"])
+            for r in reports
+            if r[name]["queue_time_median_s"] is not None and r["truth"]["queue_time_median_s"] is not None
+        ]
+        littles_err = [
+            abs(r[name]["queue_time_littles_s"] - r["truth"]["queue_time_mean_s"])
+            for r in reports
+            if r[name]["queue_time_littles_s"] is not None and r["truth"]["queue_time_mean_s"] is not None
+        ]
         s = {
             "footfall_in": est_in,
             "footfall_in_truth": truth_in,
@@ -161,6 +185,7 @@ def score(reports: list[dict], fusions: dict[str, Fusion], visitors, per_camera_
             "occupancy_mape_pct": round(100 * float(np.mean(occ_err)), 1) if occ_err else None,
             "queue_len_mae": round(float(np.mean(q_err)), 2) if q_err else None,
             "queue_time_median_abs_err_s": round(float(np.mean(wait_err)), 1) if wait_err else None,
+            "queue_time_littles_abs_err_s": round(float(np.mean(littles_err)), 1) if littles_err else None,
         }
         if name in fusions:
             s.update(_identity(fusions[name], visitors))
@@ -174,7 +199,7 @@ def score(reports: list[dict], fusions: dict[str, Fusion], visitors, per_camera_
 def _identity(fu: Fusion, visitors) -> dict:
     """How many identities each true visitor was split into, and how pure identities are."""
     tracks = [g for g in fu.all_tracks() if len(g.history) >= 5]
-    owner = Counter()
+    owner: Counter[int] = Counter()
     purity = []
     for g in tracks:
         gt = {k: v for k, v in g.gt.items() if k >= 0}
