@@ -41,6 +41,15 @@ TICK = 5  # frames per analytics tick (5 Hz)
 
 
 @dataclass
+class CameraPlan:
+    """What one camera's scheduler decided, frame by frame."""
+
+    infer: np.ndarray  # bool per frame: the detector ran on this frame
+    active: np.ndarray  # bool per frame: the scheduler considered the camera active
+    decoded: int = 0  # frames decoded, including wake-up bursts
+
+
+@dataclass
 class ScenarioConfig:
     name: str = "busy"
     minutes: float = 6.0
@@ -52,13 +61,19 @@ class ScenarioConfig:
 
 def record(cfg: ScenarioConfig):
     layout = mall_atrium()
-    crowd = Crowd(layout, CrowdParams(arrivals_per_min=cfg.arrivals_per_min, rush=(0.0, 0.0, 1.0)), np.random.default_rng(cfg.seed))
+    crowd = Crowd(
+        layout,
+        CrowdParams(arrivals_per_min=cfg.arrivals_per_min, rush=(0.0, 0.0, 1.0)),
+        np.random.default_rng(cfg.seed),
+    )
     dt = 1 / FPS
     k = 0
     for _ in range(int(cfg.warmup_min * 60 * FPS)):
         crowd.step(k * dt, dt)
         k += 1
-    xy_frames, id_frames, app = [], [], {}
+    xy_frames: list[np.ndarray] = []
+    id_frames: list[np.ndarray] = []
+    app: dict[int, np.ndarray] = {}
     for _ in range(int(cfg.minutes * 60 * FPS)):
         crowd.step(k * dt, dt)
         k += 1
@@ -77,10 +92,12 @@ def simulate_policy(layout, xy_frames, id_frames, app, packets: dict, policy: st
     """
     feedback = policy == "activity+tracks"
     base = "activity" if feedback else policy
-    scheds = {cam: CameraScheduler(FPS, base, empty_bytes=calibrate_empty(pk["empty_sizes"], pk["empty_keys"]))
-              for cam, pk in packets.items()}
+    scheds = {
+        cam: CameraScheduler(FPS, base, empty_bytes=calibrate_empty(pk["empty_sizes"], pk["empty_keys"]))
+        for cam, pk in packets.items()
+    }
     n = min(len(xy_frames), min(len(pk["sizes"]) for pk in packets.values()))
-    plan = {cam: {"infer": np.zeros(n, dtype=bool), "active": np.zeros(n, dtype=bool), "decoded": 0} for cam in packets}
+    plan = {cam: CameraPlan(np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)) for cam in packets}
 
     sensors = Sensors(layout.cameras, SensorParams(), np.random.default_rng(seed + 1))
     trackers = {c.name: CameraTracker(c, TICK / FPS) for c in layout.cameras}
@@ -92,17 +109,17 @@ def simulate_policy(layout, xy_frames, id_frames, app, packets: dict, policy: st
         for cam, sch in scheds.items():
             pk = packets[cam]
             d = sch.on_packet(pk["sizes"][f], pk["keys"][f])
-            plan[cam]["decoded"] += d.decode
-            plan[cam]["infer"][f] = d.infer
-            plan[cam]["active"][f] = sch.detector.active or sch.hold
+            plan[cam].decoded += d.decode
+            plan[cam].infer[f] = d.infer
+            plan[cam].active[f] = sch.detector.active or sch.hold
         if f % TICK != TICK - 1:
             continue
         t = f / FPS
         xy, ids = xy_frames[f], id_frames[f]
-        true_doors.update(zip(list(ids), xy))
+        true_doors.update(zip(list(ids), xy, strict=True))
         local = []
         for cam in layout.cameras:
-            window = plan[cam.name]["infer"][f - TICK + 1: f + 1]
+            window = plan[cam.name].infer[f - TICK + 1 : f + 1]
             tr = trackers[cam.name]
             if not window.any():
                 local += tr.step(None)
@@ -115,15 +132,19 @@ def simulate_policy(layout, xy_frames, id_frames, app, packets: dict, policy: st
                 scheds[cam.name].hold = any(t_.confirmed for t_ in tr.tracks)
         glob = fusion.step(t, local)
         gk, gxy = [x.gid for x in glob], np.array([x.pos for x in glob]).reshape(-1, 2)
-        est_doors.update(zip(gk, gxy))
+        est_doors.update(zip(gk, gxy, strict=True))
         seen = np.zeros(len(xy), dtype=bool)
         for c in layout.cameras:
             if len(xy):
                 seen |= c.sees_floor(xy)
         ev.update(list(ids[seen]), xy[seen], gk, gxy)
     true_in, est_in = sum(true_doors.ins.values()), sum(est_doors.ins.values())
-    scores = {**ev.compute(), "footfall_true": true_in, "footfall_est": est_in,
-              "footfall_error_pct": round(100 * (est_in - true_in) / max(1, true_in), 1)}
+    scores = {
+        **ev.compute(),
+        "footfall_true": true_in,
+        "footfall_est": est_in,
+        "footfall_error_pct": round(100 * (est_in - true_in) / max(1, true_in), 1),
+    }
     return plan, scores
 
 
@@ -132,8 +153,8 @@ def detector_quality(plan: dict, truth: dict) -> dict:
     tp = fp = fn = tn = 0
     lat = []
     for cam, p in plan.items():
-        people = np.array([len(v) for v in truth[cam]])[: len(p["active"])]
-        act = p["active"][: len(people)]
+        people = np.array([len(v) for v in truth[cam]])[: len(p.active)]
+        act = p.active[: len(people)]
         occ = people > 0
         tp += int((occ & act).sum())
         fp += int((~occ & act).sum())
@@ -161,21 +182,27 @@ def run(cfg: ScenarioConfig, out_dir: Path, reuse: bool = True) -> dict:
     cached = video / "packets.json"
     stamp = video / "scenario.json"
     if reuse and cached.exists() and stamp.exists() and json.loads(stamp.read_text()) == cfg.__dict__:
-        rendered = {"packets": json.loads(cached.read_text()),
-                    "truth": json.loads((video / "truth.json").read_text())["visible"]}
+        rendered = {
+            "packets": json.loads(cached.read_text()),
+            "truth": json.loads((video / "truth.json").read_text())["visible"],
+        }
     else:
         rendered = render_cameras(layout, xy_frames, id_frames, app, video, FPS, seed=cfg.seed, noise=cfg.noise)
         stamp.write_text(json.dumps(cfg.__dict__))
     t_render = time.perf_counter() - t0
     frames_total = sum(len(p["sizes"]) for p in rendered["packets"].values())
-    result = {"scenario": cfg.__dict__, "render_s": round(t_render, 1), "policies": {}}
+    policies: dict[str, dict] = {}
+    result: dict = {"scenario": cfg.__dict__, "render_s": round(t_render, 1), "policies": policies}
     for policy in POLICIES:
         plan, scores = simulate_policy(layout, xy_frames, id_frames, app, rendered["packets"], policy, cfg.seed)
-        decoded = sum(p["decoded"] for p in plan.values())
-        inferred = sum(int(p["infer"].sum()) for p in plan.values())
-        result["policies"][policy] = {"decoded_pct": round(100 * decoded / frames_total, 1),
-                                      "inferred_pct": round(100 * inferred / frames_total, 2),
-                                      "inferences_per_s": round(inferred / (len(xy_frames) / FPS), 1), **scores}
+        decoded = sum(p.decoded for p in plan.values())
+        inferred = sum(int(p.infer.sum()) for p in plan.values())
+        policies[policy] = {
+            "decoded_pct": round(100 * decoded / frames_total, 1),
+            "inferred_pct": round(100 * inferred / frames_total, 2),
+            "inferences_per_s": round(inferred / (len(xy_frames) / FPS), 1),
+            **scores,
+        }
         if policy == "activity+tracks":
             result["activity_detector"] = detector_quality(plan, rendered["truth"])
     out_dir.mkdir(parents=True, exist_ok=True)

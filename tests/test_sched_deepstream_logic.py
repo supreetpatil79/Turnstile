@@ -45,7 +45,8 @@ def test_calibrate_empty_ignores_keyframes():
 def test_idle_camera_decodes_keyframes_only():
     s = CameraScheduler(FPS, "activity", empty_bytes=64)
     ds = [s.on_packet(sz, k) for sz, k in _gop(4, 64)]
-    assert sum(d.decode for d in ds) == 4 and sum(d.infer for d in ds) == 4
+    assert sum(d.decode for d in ds) == 4
+    assert sum(d.infer for d in ds) == 4
 
 
 def test_wake_mid_gop_decodes_the_backlog_and_infers_at_once():
@@ -57,7 +58,8 @@ def test_wake_mid_gop_decodes_the_backlog_and_infers_at_once():
         s.on_packet(64, False)  # idle P-frames, held back
     decisions = [s.on_packet(400, False) for _ in range(3)]
     first = next(d for d in decisions if d.decode)
-    assert first.decode > 20 and first.infer  # backlog + this frame, detector runs on it
+    assert first.decode > 20
+    assert first.infer
 
 
 def test_tracker_hold_keeps_camera_awake_without_motion():
@@ -70,7 +72,8 @@ def test_tracker_hold_keeps_camera_awake_without_motion():
 def test_standard_policy_infers_every_fifth_frame():
     s = CameraScheduler(FPS, "all")
     ds = [s.on_packet(sz, k) for sz, k in _gop(2, 64)]
-    assert sum(d.decode for d in ds) == 100 and sum(d.infer for d in ds) == 20
+    assert sum(d.decode for d in ds) == 100
+    assert sum(d.infer for d in ds) == 20
 
 
 def test_source_state_ledger_and_gating():
@@ -85,7 +88,8 @@ def test_source_state_ledger_and_gating():
     st.on_compressed(pts, 7000, True)
     assert st.on_decoded(pts) is True
     c = st.counts
-    assert c["received"] == 101 and c["lost_upstream"] == 10
+    assert c["received"] == 101
+    assert c["lost_upstream"] == 10
     assert c["skipped"] == 98  # idle: only the three keyframes pass
 
 
@@ -135,18 +139,22 @@ def test_track_hub_publishes_reports():
     hub = TrackHub(site, report_s=1.0, publish=got.append)
     for k in range(12):
         hub.tick(k * 0.2)
-    assert got and "footfall_in" in got[0]
+    assert got
+    assert "footfall_in" in got[0]
 
 
 def test_analytics_config_has_door_lines_and_queue():
     _, site = _site()
     cfg = analytics_config(site)
-    assert "[line-crossing-stream-0]" in cfg and "line-crossing-north=" in cfg
+    assert "[line-crossing-stream-0]" in cfg
+    assert "line-crossing-north=" in cfg
     assert "[roi-filtering-stream-3]" in cfg
 
 
 def test_clip_polygon():
     sq = np.array([[-10, -10], [50, -10], [50, 50], [-10, 50.0]])
     out = clip_polygon(sq, 40, 30)
-    assert out[:, 0].min() >= 0 and out[:, 0].max() <= 39 and out[:, 1].max() <= 29
+    assert out[:, 0].min() >= 0
+    assert out[:, 0].max() <= 39
+    assert out[:, 1].max() <= 29
     assert len(clip_polygon(np.array([[100, 100], [120, 100], [110, 120.0]]), 40, 30)) == 0

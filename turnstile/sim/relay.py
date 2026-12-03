@@ -33,7 +33,9 @@ PATH_RE = re.compile(rb"rtsp://[^/\s]+/([^\s/?]+)")
 
 
 class Relay:
-    def __init__(self, listen_port: int, upstream: tuple[str, int], schedule: list[dict], events_path: Path | None = None):
+    def __init__(
+        self, listen_port: int, upstream: tuple[str, int], schedule: list[dict], events_path: Path | None = None
+    ):
         self.listen_port = listen_port
         self.upstream = upstream
         self.schedule = schedule
@@ -63,7 +65,7 @@ class Relay:
                 self.active[cam][spec["fault"]] = params
             self._event("fault_start", spec)
             if spec["fault"] == "down":
-                for cam in (list(self.conns) if targets == ["*"] else targets):
+                for cam in list(self.conns) if targets == ["*"] else targets:
                     for w in list(self.conns.get(cam, ())):
                         w.close()
             await asyncio.sleep(spec["for"])

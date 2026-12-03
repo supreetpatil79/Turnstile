@@ -71,13 +71,19 @@ class Crowd:
         app = self.rng.normal(size=APPEARANCE_DIM)
         tasks: list[tuple] = [("walk", door.mid + door.inward * 3.0 + door.along * offset * 0.5)]
         for _ in range(self.rng.integers(self.params.stops[0], self.params.stops[1] + 1)):
-            zone = self.rng.choice(["cafe", "shop", "atrium", "atrium"])
+            zone = str(self.rng.choice(["cafe", "shop", "atrium", "atrium"]))
             tasks += [("walk", self._random_point(zone)), ("dwell", float(self.rng.uniform(*self.params.dwell_s)))]
         if self.rng.random() < self.params.p_queue:
             tasks.append(("queue",))
         exit_door = self.layout.doors[self.rng.integers(len(self.layout.doors))]
-        tasks += [("walk", exit_door.mid + exit_door.inward * 2.5), ("walk", exit_door.mid - exit_door.inward * 1.2), ("leave",)]
-        v = Visitor(self._next_id, start, float(self.rng.uniform(1.0, 1.5)), app / np.linalg.norm(app), tasks, door.name, t)
+        tasks += [
+            ("walk", exit_door.mid + exit_door.inward * 2.5),
+            ("walk", exit_door.mid - exit_door.inward * 1.2),
+            ("leave",),
+        ]
+        v = Visitor(
+            self._next_id, start, float(self.rng.uniform(1.0, 1.5)), app / np.linalg.norm(app), tasks, door.name, t
+        )
         self._next_id += 1
         self.visitors.append(v)
 
@@ -95,7 +101,7 @@ class Crowd:
             if at_counter and head.service_start is None:
                 head.service_start = t
                 head.dwell_until = t + max(8.0, float(self.rng.exponential(self.params.service_mean_s)))
-            if head.service_start is not None and t >= head.dwell_until:
+            if head.service_start is not None and head.dwell_until is not None and t >= head.dwell_until:
                 head.service_end = t
                 head.dwell_until = None
                 self.queue.pop(0)
@@ -164,5 +170,6 @@ class Crowd:
 
 
 def wait_times(visitors: list[Visitor]) -> list[float]:
-    return [v.service_start - v.queue_join for v in visitors if v.queue_join is not None and v.service_start is not None]
-
+    return [
+        v.service_start - v.queue_join for v in visitors if v.queue_join is not None and v.service_start is not None
+    ]

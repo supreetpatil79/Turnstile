@@ -31,7 +31,8 @@ def test_pts_gap_is_a_skip_in_keyframe_mode():
     led.received("cam01", 0.0, 1.0, gaps_are_skips=True)
     led.received("cam01", 2.0, 3.0, gaps_are_skips=True)
     row = led.snapshot()["cams"]["cam01"]
-    assert row["skipped"] == 49 and row["lost_upstream"] == 0
+    assert row["skipped"] == 49
+    assert row["lost_upstream"] == 0
 
 
 def test_lag_is_measured_from_the_live_edge():
@@ -52,7 +53,8 @@ def test_outage_charges_frames_and_resets_edge():
     led.received("cam01", 0.0, 1.0)
     led.outage("cam01", 4.0)
     row = led.snapshot()["cams"]["cam01"]
-    assert row["lost_upstream"] == 100 and row["reconnects"] == 1
+    assert row["lost_upstream"] == 100
+    assert row["reconnects"] == 1
 
 
 def test_drain_and_merge_round_trip():
@@ -63,7 +65,8 @@ def test_drain_and_merge_round_trip():
     parent.merge(child.drain())
     parent.merge(child.drain())  # second drain is empty
     row = parent.snapshot()["cams"]["cam02"]
-    assert row["received"] == 5 and row["dropped_queue"] == 1
+    assert row["received"] == 5
+    assert row["dropped_queue"] == 1
 
 
 def test_backoff_retries_fast_then_backs_off():

@@ -1,12 +1,13 @@
 """Pipeline runner: ingest (threads or processes) -> batching workers -> detector, all through one ledger.
 
-    arch=threads  per-camera reader threads, one in-process queue (the baseline)
-    arch=procs    decoder processes writing into shared memory (see multiproc.py)
-    arch=cuda     NVDEC decode, frames stay on the GPU (see gpu/cuda_ingest.py; NVIDIA only)
+arch=threads  per-camera reader threads, one in-process queue (the baseline)
+arch=procs    decoder processes writing into shared memory (see multiproc.py)
+arch=cuda     NVDEC decode, frames stay on the GPU (see gpu/cuda_ingest.py; NVIDIA only)
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import queue
@@ -14,12 +15,16 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
 
 import psutil
 
 from . import detect
 from .ingest import QueueSink, ReaderOptions, start_readers
 from .ledger import Ledger, format_table
+
+if TYPE_CHECKING:
+    from .multiproc import DecoderPool
 
 log = logging.getLogger("turnstile.run")
 
@@ -44,17 +49,28 @@ class Config:
     reader: ReaderOptions = field(default_factory=ReaderOptions)
 
 
+FrameItem = tuple[int | None, str, float, Any]  # (shared-memory slot or None, camera, capture time, image)
+
+
+class FrameSource(Protocol):
+    """Where workers take frames from: an in-process queue, a shared-memory pool, or GPU memory."""
+
+    def get(self, timeout: float) -> FrameItem: ...
+    def release(self, slot: int | None) -> None: ...
+    def qsize(self) -> int: ...
+
+
 class QueueSource:
     """Adapter so threaded ingest looks like the shared-memory pool to workers."""
 
     def __init__(self, q: queue.Queue):
         self.q = q
 
-    def get(self, timeout: float):
+    def get(self, timeout: float) -> FrameItem:
         f = self.q.get(timeout=timeout)
         return None, f.cam, f.t_captured, f.image
 
-    def release(self, slot) -> None:
+    def release(self, slot: int | None) -> None:
         pass
 
     def qsize(self) -> int:
@@ -62,7 +78,9 @@ class QueueSource:
 
 
 class Worker(threading.Thread):
-    def __init__(self, idx: int, source, det: detect.Detector, ledger: Ledger, cfg: Config, stop: threading.Event):
+    def __init__(
+        self, idx: int, source: FrameSource, det: detect.Detector, ledger: Ledger, cfg: Config, stop: threading.Event
+    ):
         super().__init__(name=f"worker-{idx}", daemon=True)
         self.source, self.det, self.ledger, self.cfg, self.stop = source, det, ledger, cfg, stop
 
@@ -115,7 +133,8 @@ class Pipeline:
         self.cfg = cfg
         self.ledger = Ledger(cfg.fps)
         self.stop = threading.Event()
-        self.pool = None
+        self.pool: DecoderPool | None = None
+        self.source: FrameSource
         if cfg.arch == "threads":
             q: queue.Queue = queue.Queue(maxsize=cfg.queue_size)
             start_readers(cfg.urls, QueueSink(q, self.ledger, cfg.drop), self.ledger, self.stop, cfg.reader)
@@ -133,12 +152,18 @@ class Pipeline:
             self.source = gq
         else:
             raise ValueError(f"unknown arch {cfg.arch!r}")
+        det: detect.Detector
         if cfg.detector == "trt":
             from ..gpu.cuda_ingest import TrtDetector
 
             det = TrtDetector(cfg.weights, imgsz=(cfg.reader.size[1], cfg.reader.size[0]))
         else:
-            det = detect.build(cfg.detector, cost_base_ms=cfg.cost_base_ms, cost_per_image_ms=cfg.cost_per_image_ms, weights=cfg.weights)
+            det = detect.build(
+                cfg.detector,
+                cost_base_ms=cfg.cost_base_ms,
+                cost_per_image_ms=cfg.cost_per_image_ms,
+                weights=cfg.weights,
+            )
         self.workers = [Worker(i, self.source, det, self.ledger, cfg, self.stop) for i in range(cfg.workers)]
         for w in self.workers:
             w.start()
@@ -159,8 +184,15 @@ def config_dict(cfg: Config) -> dict:
     return d
 
 
-def run(cfg: Config, duration_s: float, warmup_s: float = 5.0, report_every_s: float = 5.0, out: Path | None = None,
-        dashboard_port: int | None = None, events: Path | None = None) -> dict:
+def run(
+    cfg: Config,
+    duration_s: float,
+    warmup_s: float = 5.0,
+    report_every_s: float = 5.0,
+    out: Path | None = None,
+    dashboard_port: int | None = None,
+    events: Path | None = None,
+) -> dict:
     """Run for `duration_s` after warm-up (0 = until Ctrl-C) and return the final ledger snapshot."""
     pipe = Pipeline(cfg)
     if dashboard_port:
@@ -175,10 +207,8 @@ def run(cfg: Config, duration_s: float, warmup_s: float = 5.0, report_every_s: f
     def cpu_all() -> float:
         total = 0.0
         for p in tracked:
-            try:
+            with contextlib.suppress(psutil.Error):
                 total += p.cpu_percent(None)
-            except psutil.Error:
-                pass
         return total
 
     pipe.stop.wait(warmup_s)
@@ -190,7 +220,13 @@ def run(cfg: Config, duration_s: float, warmup_s: float = 5.0, report_every_s: f
         while time.monotonic() < end:
             pipe.stop.wait(min(report_every_s, max(0.0, end - time.monotonic())))
             cpu_samples.append(cpu_all())
-            log.info("\n%s\ncpu %.0f%% (%d cores), queue %d", format_table(pipe.ledger.snapshot()), cpu_samples[-1], psutil.cpu_count(), pipe.queue_depth())
+            log.info(
+                "\n%s\ncpu %.0f%% (%d cores), queue %d",
+                format_table(pipe.ledger.snapshot()),
+                cpu_samples[-1],
+                psutil.cpu_count(),
+                pipe.queue_depth(),
+            )
     except KeyboardInterrupt:
         pass
     finally:

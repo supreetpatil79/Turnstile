@@ -68,7 +68,9 @@ def budget(s: Site) -> dict:
             "feasible": sub_total <= usable,
             "monthly_usd": round(s.cloud_gpu_per_hour * s.cloud_gpus_for_site * 24 * 30, 0),
             "one_off_usd": round(drives * s.drive_cost, 0),
-            "fails_when": "the uplink drops: analytics stop, and the backlog competes with live traffic when it returns",
+            "fails_when": (
+                "the uplink drops: analytics stop, and the backlog competes with live traffic when it returns"
+            ),
         },
         "C_main_streams_to_cloud": {
             "what_goes_up": "full recording streams",
@@ -76,8 +78,11 @@ def budget(s: Site) -> dict:
             "uplink_gb_per_day": round(_gb_per_day(main_total), 0),
             "uplink_share": round(main_total / s.uplink_mbps, 2),
             "feasible": main_total <= usable,
-            "monthly_usd": round(s.cloud_gpu_per_hour * s.cloud_gpus_for_site * 24 * 30
-                                 + _gb_per_day(main_total) * s.retention_days * s.cloud_storage_per_gb_month, 0),
+            "monthly_usd": round(
+                s.cloud_gpu_per_hour * s.cloud_gpus_for_site * 24 * 30
+                + _gb_per_day(main_total) * s.retention_days * s.cloud_storage_per_gb_month,
+                0,
+            ),
             "one_off_usd": 0,
         },
     }
@@ -100,23 +105,27 @@ def to_markdown(b: dict) -> str:
         f"# Budget: {s['cams']} cameras, {s['uplink_mbps']:.0f} Mbit/s uplink",
         "",
         f"- Recording: {v['main_mbps_total']} Mbit/s, **{v['recording_gb_per_day']:.0f} GB/day**, "
-        f"{v['retention_tb']} TB for {s['retention_days']} days ({v['drives']} x {s['drive_tb']:.0f} TB drives incl. 20% spare)",
+        f"{v['retention_tb']} TB for {s['retention_days']} days "
+        f"({v['drives']} x {s['drive_tb']:.0f} TB drives incl. 20% spare)",
         f"- Analytics substreams: {v['sub_mbps_total']} Mbit/s",
         "",
         "| option | goes up | uplink avg | share of uplink | feasible | one-off (USD) | monthly (USD) |",
         "|---|---|---:|---:|:---:|---:|---:|",
     ]
     for name, x in o.items():
-        lines.append(f"| {name} | {x['what_goes_up']} | {x['uplink_mbps_avg']} Mbit/s | {100 * x['uplink_share']:.2f}% | "
-                     f"{'yes' if x['feasible'] else 'no'} | {x['one_off_usd']:,.0f} | {x['monthly_usd']:,.0f} |")
+        lines.append(
+            f"| {name} | {x['what_goes_up']} | {x['uplink_mbps_avg']} Mbit/s | {100 * x['uplink_share']:.2f}% | "
+            f"{'yes' if x['feasible'] else 'no'} | {x['one_off_usd']:,.0f} | {x['monthly_usd']:,.0f} |"
+        )
     lines += [
         "",
         "Prices are placeholder assumptions (see `--help`), not quotes. "
         f"Uplink headroom rule: plan for at most {100 * s['uplink_headroom']:.0f}% of the link.",
         "",
         "**Runs live:** decode substreams, detect, track, place on the floor plan, merge across cameras, alerts.  ",
-        "**Waits:** ReID re-linking across blind spots, nightly recount of recorded footage to audit the live numbers, model-improvement sampling.  ",
-        "**Never leaves the building:** video, frames, appearance embeddings. Only counts, queues, heatmaps and alert metadata go up "
-        f"(~{o['A_all_on_site']['uplink_gb_per_day'] * 1000:.0f} MB/day).",
+        "**Waits:** ReID re-linking across blind spots, nightly recount of recorded footage to audit the live "
+        "numbers, model-improvement sampling.  ",
+        "**Never leaves the building:** video, frames, appearance embeddings. Only counts, queues, heatmaps and "
+        f"alert metadata go up (~{o['A_all_on_site']['uplink_gb_per_day'] * 1000:.0f} MB/day).",
     ]
     return "\n".join(lines) + "\n"

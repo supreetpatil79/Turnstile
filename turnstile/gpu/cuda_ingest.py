@@ -110,7 +110,9 @@ class TrtDetector:
         return [r.boxes.xyxy for r in results]
 
 
-def start_cuda_readers(urls: dict[str, str], sink, ledger: Ledger, stop: threading.Event, opts: ReaderOptions) -> list[CudaReader]:
+def start_cuda_readers(
+    urls: dict[str, str], sink, ledger: Ledger, stop: threading.Event, opts: ReaderOptions
+) -> list[CudaReader]:
     readers = [CudaReader(cam, url, sink, ledger, stop, opts) for cam, url in urls.items()]
     for r in readers:
         r.start()

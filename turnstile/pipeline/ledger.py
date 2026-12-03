@@ -24,6 +24,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from typing import Any
 
 OUTCOMES = ("processed", "skipped", "dropped_queue", "dropped_stale", "lost_upstream")
 
@@ -133,8 +134,12 @@ class Ledger:
             out = {}
             for name, s in self._cams.items():
                 out[name] = {
-                    "received": s.received, "counts": s.counts, "reconnects": s.reconnects,
-                    "lag_s": s.lag_s, "stage_s": s.stage_s, "stage_frames": s.stage_frames,
+                    "received": s.received,
+                    "counts": s.counts,
+                    "reconnects": s.reconnects,
+                    "lag_s": s.lag_s,
+                    "stage_s": s.stage_s,
+                    "stage_frames": s.stage_frames,
                 }
                 s.received, s.reconnects, s.stage_frames = 0, 0, 0
                 s.counts = dict.fromkeys(OUTCOMES, 0)
@@ -173,7 +178,7 @@ class Ledger:
     def snapshot(self) -> dict:
         with self._lock:
             elapsed = time.monotonic() - self.t0
-            cams = {}
+            cams: dict[str, dict[str, Any]] = {}
             all_lat: list[float] = []
             stage_tot: dict[str, float] = {}
             stage_frames = 0
@@ -194,7 +199,9 @@ class Ledger:
                     "p50_ms": _ms(_pct(lat, 0.50)),
                     "p99_ms": _ms(_pct(lat, 0.99)),
                 }
-            totals = {k: sum(v[k] for v in cams.values()) for k in ("received", *OUTCOMES, "in_flight", "reconnects")}
+            totals: dict[str, Any] = {
+                k: sum(v[k] for v in cams.values()) for k in ("received", *OUTCOMES, "in_flight", "reconnects")
+            }
             expected = totals["received"] + totals["lost_upstream"]
             totals.update(
                 elapsed_s=round(elapsed, 2),
@@ -206,9 +213,18 @@ class Ledger:
                 p99_ms=_ms(_pct(all_lat, 0.99)),
             )
             # per-frame cost of each ingest stage, and worker-side cost per batch
-            stages = {f"{k}_ms_per_frame": round(1000 * v / stage_frames, 3) for k, v in stage_tot.items()} if stage_frames else {}
+            stages = (
+                {f"{k}_ms_per_frame": round(1000 * v / stage_frames, 3) for k, v in stage_tot.items()}
+                if stage_frames
+                else {}
+            )
             if self._pipeline_batches:
-                stages.update({f"{k}_ms_per_batch": round(1000 * v / self._pipeline_batches, 3) for k, v in self._pipeline_stage_s.items()})
+                stages.update(
+                    {
+                        f"{k}_ms_per_batch": round(1000 * v / self._pipeline_batches, 3)
+                        for k, v in self._pipeline_stage_s.items()
+                    }
+                )
                 stages["mean_batch"] = round(self._pipeline_batch_frames / self._pipeline_batches, 2)
             return {"cams": cams, "totals": totals, "stages": stages}
 
@@ -218,7 +234,18 @@ def _ms(v: float | None) -> float | None:
 
 
 def format_table(snap: dict) -> str:
-    cols = ("received", "processed", "skipped", "dropped_queue", "dropped_stale", "lost_upstream", "in_flight", "lag_s", "p50_ms", "p99_ms")
+    cols = (
+        "received",
+        "processed",
+        "skipped",
+        "dropped_queue",
+        "dropped_stale",
+        "lost_upstream",
+        "in_flight",
+        "lag_s",
+        "p50_ms",
+        "p99_ms",
+    )
     head = f"{'cam':<8}" + "".join(f"{c:>14}" for c in cols)
     lines = [head, "-" * len(head)]
     for name, row in snap["cams"].items():

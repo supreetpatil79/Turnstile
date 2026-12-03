@@ -136,11 +136,13 @@ class Fusion:
         cands = list(self.active.values())
         big = 1e6
         p = self.p
-        refs = []  # per candidate: (ref position, gate, crossing a blind spot?, cameras seeing it now) or None
+        refs: list[tuple[np.ndarray, float, bool, set[str]] | None] = []
         for g in cands:
             seen_by = obs.get(g.gid)
             if seen_by:
-                refs.append((np.mean([o.pos for o in seen_by], axis=0), p.overlap_gate_m, False, {o.cam for o in seen_by}))
+                refs.append(
+                    (np.mean([o.pos for o in seen_by], axis=0), p.overlap_gate_m, False, {o.cam for o in seen_by})
+                )
                 continue
             dt = t - g.last_seen
             if dt > p.gap_window_s:
@@ -158,7 +160,7 @@ class Fusion:
             if not cands:
                 break
             cost = np.full((len(idx), len(cands)), big)
-            for j, (g, ref) in enumerate(zip(cands, refs)):
+            for j, (g, ref) in enumerate(zip(cands, refs, strict=True)):
                 if ref is None or cam in ref[3]:
                     continue  # expired, or this camera already sees g as someone else
                 pos, gate, gap, _ = ref
@@ -177,7 +179,7 @@ class Fusion:
                         c += 0.5
                     cost[r, j] = c
             rows, cols = linear_sum_assignment(cost)
-            for r, c in zip(rows, cols):
+            for r, c in zip(rows, cols, strict=True):
                 if cost[r, c] >= big:
                     continue
                 lt, g = unbound[idx[r]], cands[c]

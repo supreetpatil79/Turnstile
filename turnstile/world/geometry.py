@@ -67,7 +67,14 @@ class Camera:
         """Which floor points (N, 2) fall inside this camera's image and range."""
         px, z = self.project(np.column_stack([xy, np.zeros(len(xy))]))
         dist = np.linalg.norm(xy - self.position, axis=1)
-        return (z > 0.1) & (px[:, 0] >= 0) & (px[:, 0] < self.width) & (px[:, 1] >= 0) & (px[:, 1] < self.height_px) & (dist <= self.max_range_m)
+        return (
+            (z > 0.1)
+            & (px[:, 0] >= 0)
+            & (px[:, 0] < self.width)
+            & (px[:, 1] >= 0)
+            & (px[:, 1] < self.height_px)
+            & (dist <= self.max_range_m)
+        )
 
 
 def segments_cross(p0: np.ndarray, p1: np.ndarray, a: np.ndarray, b: np.ndarray) -> bool:

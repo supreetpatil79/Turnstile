@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[bench,deepstream,dev]"
+      - name: lint
+        run: ruff check . && ruff format --check .
+      - name: types
+        run: mypy
+      - name: unit tests
+        run: pytest --cov --cov-report=term
+
+  integration:
+    runs-on: ubuntu-24.04
+    needs: check
+    env:
+      MEDIAMTX_VERSION: v1.9.3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: ffmpeg and mediamtx
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MEDIAMTX_VERSION}/mediamtx_${MEDIAMTX_VERSION}_linux_amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin mediamtx
+      - run: pip install -e ".[bench,dev]"
+      - name: integration tests
+        run: pytest -m integration

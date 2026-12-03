@@ -22,6 +22,7 @@ import threading
 import time
 from dataclasses import dataclass
 from multiprocessing import shared_memory
+from multiprocessing.synchronize import Event as ProcessEvent
 
 import numpy as np
 
@@ -68,9 +69,21 @@ class ShmSink:
         self.ready.put((slot, cam, pts_s, t_decoded, t_captured))
 
 
-def decoder_main(proc_idx: int, urls: dict[str, str], opts: ReaderOptions, fps: float, ring: Ring,
-                 my_slots: list[int], returned: mp.Queue, ready: mp.Queue, stats: mp.Queue, stop: mp.Event) -> None:
-    logging.basicConfig(level=logging.INFO, format=f"%(asctime)s dec{proc_idx} %(name)s %(message)s", datefmt="%H:%M:%S")
+def decoder_main(
+    proc_idx: int,
+    urls: dict[str, str],
+    opts: ReaderOptions,
+    fps: float,
+    ring: Ring,
+    my_slots: list[int],
+    returned: mp.Queue,
+    ready: mp.Queue,
+    stats: mp.Queue,
+    stop: ProcessEvent,
+) -> None:
+    logging.basicConfig(
+        level=logging.INFO, format=f"%(asctime)s dec{proc_idx} %(name)s %(message)s", datefmt="%H:%M:%S"
+    )
     shm, frames = ring.attach()
     ledger = Ledger(fps)
     local_stop = threading.Event()
@@ -90,7 +103,9 @@ def decoder_main(proc_idx: int, urls: dict[str, str], opts: ReaderOptions, fps: 
 class DecoderPool:
     """Parent-side handle: starts decoder processes, exposes a frame source, merges their ledgers."""
 
-    def __init__(self, urls: dict[str, str], procs: int, slots_per_proc: int, opts: ReaderOptions, fps: float, ledger: Ledger):
+    def __init__(
+        self, urls: dict[str, str], procs: int, slots_per_proc: int, opts: ReaderOptions, fps: float, ledger: Ledger
+    ):
         w, h = opts.size
         self.shape = (h, w, 3)
         self.slots_per_proc = slots_per_proc
@@ -113,8 +128,12 @@ class DecoderPool:
             if not mine:
                 continue
             slots = list(range(k * slots_per_proc, (k + 1) * slots_per_proc))
-            p = ctx.Process(target=decoder_main, name=f"decoder-{k}", daemon=True,
-                            args=(k, mine, opts, fps, ring, slots, self.returns[k], self.ready, self.stats, self.stop))
+            p = ctx.Process(
+                target=decoder_main,
+                name=f"decoder-{k}",
+                daemon=True,
+                args=(k, mine, opts, fps, ring, slots, self.returns[k], self.ready, self.stats, self.stop),
+            )
             p.start()
             self.procs.append(p)
         self._merger = threading.Thread(target=self._merge_loop, daemon=True)
@@ -133,15 +152,13 @@ class DecoderPool:
             self.ledger.merge(delta)
 
     # frame source interface used by workers
-    def get(self, timeout: float):
-        slot, cam, pts_s, t_dec, t_cap = self.ready.get(timeout=timeout)
+    def get(self, timeout: float) -> tuple[int | None, str, float, np.ndarray]:
+        slot, cam, _pts_s, _t_dec, t_cap = self.ready.get(timeout=timeout)
         return slot, cam, t_cap, self.frames[slot]
 
-    def get_nowait(self):
-        return self.get(0)
-
-    def release(self, slot: int) -> None:
-        self.returns[slot // self.slots_per_proc].put(slot)
+    def release(self, slot: int | None) -> None:
+        if slot is not None:
+            self.returns[slot // self.slots_per_proc].put(slot)
 
     def qsize(self) -> int:
         try:

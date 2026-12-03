@@ -9,34 +9,35 @@ from __future__ import annotations
 
 import threading
 import time
-
-import numpy as np
-
-
-class Detector:
-    def __call__(self, images: list[np.ndarray]) -> list[list]:
-        raise NotImplementedError
+from collections.abc import Sequence
+from typing import Any, Protocol
 
 
-class NullDetector(Detector):
-    def __call__(self, images):
+class Detector(Protocol):
+    """A batch of images in, one list of person boxes per image out."""
+
+    def __call__(self, images: Sequence[Any]) -> list[Any]: ...
+
+
+class NullDetector:
+    def __call__(self, images: Sequence[Any]) -> list[Any]:
         return [[] for _ in images]
 
 
-class CostModelDetector(Detector):
+class CostModelDetector:
     _device = threading.Lock()  # one accelerator, shared by every worker
 
     def __init__(self, base_ms: float, per_image_ms: float):
         self.base = base_ms / 1000
         self.per_image = per_image_ms / 1000
 
-    def __call__(self, images):
+    def __call__(self, images: Sequence[Any]) -> list[Any]:
         with self._device:
             time.sleep(self.base + self.per_image * len(images))
         return [[] for _ in images]
 
 
-class YoloDetector(Detector):
+class YoloDetector:
     def __init__(self, weights: str = "yolo11n.pt", device: str | None = None, imgsz: int = 640):
         from ultralytics import YOLO  # optional dependency
 
@@ -48,7 +49,7 @@ class YoloDetector(Detector):
         self.device = device
         self.imgsz = imgsz
 
-    def __call__(self, images):
+    def __call__(self, images: Sequence[Any]) -> list[Any]:
         results = self.model.predict(images, classes=[0], imgsz=self.imgsz, device=self.device, verbose=False)
         return [r.boxes.xyxy.cpu().numpy().tolist() for r in results]
 

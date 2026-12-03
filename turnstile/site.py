@@ -22,24 +22,36 @@ def _scaled_floor_to_image(cam, size: tuple[int, int]) -> np.ndarray:
     return s @ cam.H_floor
 
 
-def export_site(layout: Layout, url_for: dict[str, str], size: tuple[int, int] = (640, 360), name: str = "synthetic-atrium") -> dict:
+def export_site(
+    layout: Layout, url_for: dict[str, str], size: tuple[int, int] = (640, 360), name: str = "synthetic-atrium"
+) -> dict:
     cams = []
     for cam in layout.cameras:
         f2i = _scaled_floor_to_image(cam, size)
-        cams.append({
-            "id": cam.name,
-            "url": url_for[cam.name],
-            "image_size": list(size),
-            "image_to_floor": np.linalg.inv(f2i).round(9).tolist(),
-            "position": [cam.x, cam.y],
-        })
+        cams.append(
+            {
+                "id": cam.name,
+                "url": url_for[cam.name],
+                "image_size": list(size),
+                "image_to_floor": np.linalg.inv(f2i).round(9).tolist(),
+                "position": [cam.x, cam.y],
+            }
+        )
     return {
         "site": name,
         "fps": 25,
         "report_minutes": 15,
         "cameras": cams,
-        "doors": [{"name": d.name, "a": d.a.tolist(), "b": d.b.tolist(), "inward": d.inward.tolist(),
-                   "count_offset_m": d.count_offset} for d in layout.doors],
+        "doors": [
+            {
+                "name": d.name,
+                "a": d.a.tolist(),
+                "b": d.b.tolist(),
+                "inward": d.inward.tolist(),
+                "count_offset_m": d.count_offset,
+            }
+            for d in layout.doors
+        ],
         "queue": {"polygon": layout.zones[layout.queue_zone].tolist()},
         "floor": {"width": layout.width, "depth": layout.depth},
     }
@@ -70,6 +82,7 @@ def _inside(px: np.ndarray, size) -> np.ndarray:
 
 def clip_polygon(poly: np.ndarray, w: float, h: float) -> np.ndarray:
     """Sutherland-Hodgman: clip a polygon to the image rectangle [0, w-1] x [0, h-1]."""
+
     def clip(pts, inside, cross):
         out = []
         for i in range(len(pts)):
@@ -89,8 +102,12 @@ def clip_polygon(poly: np.ndarray, w: float, h: float) -> np.ndarray:
         return lambda p, q: np.array([p[0] + (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]), y])
 
     pts = [np.asarray(p, dtype=float) for p in poly]
-    for inside, cross in ((lambda p: p[0] >= 0, at_x(0.0)), (lambda p: p[0] <= w - 1, at_x(w - 1.0)),
-                          (lambda p: p[1] >= 0, at_y(0.0)), (lambda p: p[1] <= h - 1, at_y(h - 1.0))):
+    for inside, cross in (
+        (lambda p: p[0] >= 0, at_x(0.0)),
+        (lambda p: p[0] <= w - 1, at_x(w - 1.0)),
+        (lambda p: p[1] >= 0, at_y(0.0)),
+        (lambda p: p[1] <= h - 1, at_y(h - 1.0)),
+    ):
         pts = clip(pts, inside, cross)
         if not pts:
             return np.zeros((0, 2))
@@ -103,13 +120,21 @@ def _area(pts: np.ndarray) -> float:
 
 
 def _fmt(pts) -> str:
-    return ";".join(f"{int(round(x))};{int(round(y))}" for x, y in pts)
+    return ";".join(f"{round(x)};{round(y)}" for x, y in pts)
 
 
 def analytics_config(site: dict) -> str:
     """nvdsanalytics config: per stream, a line-crossing rule per visible door and a queue ROI."""
     w, h = site["cameras"][0]["image_size"]
-    out = ["[property]", "enable=1", f"config-width={w}", f"config-height={h}", "osd-mode=0", "display-font-size=12", ""]
+    out = [
+        "[property]",
+        "enable=1",
+        f"config-width={w}",
+        f"config-height={h}",
+        "osd-mode=0",
+        "display-font-size=12",
+        "",
+    ]
     for idx, cam in enumerate(site["cameras"]):
         size = cam["image_size"]
         H_f2i = np.linalg.inv(np.array(cam["image_to_floor"]))
@@ -128,10 +153,25 @@ def analytics_config(site: dict) -> str:
                 continue
             lines.append(f"line-crossing-{door['name']}={_fmt(px)}")
         if lines:
-            out += [f"[line-crossing-stream-{idx}]", "enable=1", *lines, "class-id=0", "extended=0", "mode=balanced", ""]
+            out += [
+                f"[line-crossing-stream-{idx}]",
+                "enable=1",
+                *lines,
+                "class-id=0",
+                "extended=0",
+                "mode=balanced",
+                "",
+            ]
         poly = np.array(site["queue"]["polygon"], dtype=float)
         if _in_front(H_f2i, poly).all():
             px = clip_polygon(_to_image(H_f2i, poly), size[0], size[1])
             if len(px) >= 3 and _area(px) >= 200:  # too small to hold a person: skip
-                out += [f"[roi-filtering-stream-{idx}]", "enable=1", f"roi-queue={_fmt(px)}", "inverse-roi=0", "class-id=0", ""]
+                out += [
+                    f"[roi-filtering-stream-{idx}]",
+                    "enable=1",
+                    f"roi-queue={_fmt(px)}",
+                    "inverse-roi=0",
+                    "class-id=0",
+                    "",
+                ]
     return "\n".join(out)

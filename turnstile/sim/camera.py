@@ -14,12 +14,16 @@ Run as its own process so killing it looks like a camera dying:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import logging
 import signal
 import sys
 import time
 from fractions import Fraction
 
 import av
+
+log = logging.getLogger(__name__)
 
 
 def load(clip: str):
@@ -74,14 +78,12 @@ def publish(outputs: list[tuple[str, str]], start_frame: int = 0) -> None:
                 st["i"] = (st["i"] + 1) % len(st["packets"])
             n += 1
     except (BrokenPipeError, av.error.FFmpegError) as e:
-        print(f"camera {streams[0]['url']}: {e}", file=sys.stderr)
+        log.error("camera %s: %s", streams[0]["url"], e)
         sys.exit(1)
     finally:
         for st in streams:
-            try:
+            with contextlib.suppress(Exception):
                 st["out"].close()
-            except Exception:  # noqa: BLE001 - server may already be gone
-                pass
 
 
 def main() -> None:
@@ -90,9 +92,10 @@ def main() -> None:
     ap.add_argument("--url", action="append", required=True)
     ap.add_argument("--start-frame", type=int, default=0)
     a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s camera %(message)s")
     if len(a.clip) != len(a.url):
         ap.error("--clip and --url must pair up")
-    publish(list(zip(a.clip, a.url)), a.start_frame)
+    publish(list(zip(a.clip, a.url, strict=True)), a.start_frame)
 
 
 if __name__ == "__main__":

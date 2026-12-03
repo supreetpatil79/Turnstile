@@ -12,7 +12,7 @@ spot cannot be tracked, and counting them would measure camera placement, not tr
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Hashable
+from collections.abc import Hashable
 
 import motmetrics as mm
 import numpy as np
@@ -47,8 +47,21 @@ class TrackingEval:
 
     def compute(self) -> dict:
         mh = mm.metrics.create()
-        s = mh.compute(self.acc, metrics=["mota", "idf1", "idp", "idr", "num_switches", "num_misses",
-                                          "num_false_positives", "num_objects", "motp"], name="all")
+        s = mh.compute(
+            self.acc,
+            metrics=[
+                "mota",
+                "idf1",
+                "idp",
+                "idr",
+                "num_switches",
+                "num_misses",
+                "num_false_positives",
+                "num_objects",
+                "motp",
+            ],
+            name="all",
+        )
         row = s.loc["all"]
         n_obj = max(1, int(row["num_objects"]))
         out = {
@@ -87,7 +100,7 @@ class TrackingEval:
         fn = np.zeros(len(ALPHAS))
         fp = np.zeros(len(ALPHAS))
         loc = np.zeros(len(ALPHAS))
-        matches = [defaultdict(int) for _ in ALPHAS]
+        matches: list[defaultdict[tuple[int, int], int]] = [defaultdict(int) for _ in ALPHAS]
         for g, t, sim in self._frames:
             if len(g) == 0 or len(t) == 0:
                 fn += len(g)
@@ -103,7 +116,7 @@ class TrackingEval:
                 fn[a] += len(g) - k
                 fp[a] += len(t) - k
                 loc[a] += float(ok_sim[keep].sum())
-                for r, c in zip(rows[keep], cols[keep]):
+                for r, c in zip(rows[keep], cols[keep], strict=True):
                     matches[a][(g[r], t[c])] += 1
 
         det_a = tp / np.maximum(1.0, tp + fn + fp)
@@ -117,5 +130,9 @@ class TrackingEval:
             ass_a[a] = total / tp[a]
         hota = np.sqrt(det_a * ass_a)
         loc_a = np.maximum(1e-10, loc) / np.maximum(1e-10, tp)  # TrackEval: 1 where nothing matched
-        return {"HOTA": round(float(hota.mean()), 4), "DetA": round(float(det_a.mean()), 4),
-                "AssA": round(float(ass_a.mean()), 4), "LocA": round(float(loc_a.mean()), 4)}
+        return {
+            "HOTA": round(float(hota.mean()), 4),
+            "DetA": round(float(det_a.mean()), 4),
+            "AssA": round(float(ass_a.mean()), 4),
+            "LocA": round(float(loc_a.mean()), 4),
+        }

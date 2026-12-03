@@ -1,6 +1,6 @@
 """Run on the NVIDIA box before benchmarking. Checks each GPU layer separately and says which one fails.
 
-    python scripts/check_gpu.py --clip media/synthetic_1080p25.mp4 [--engine yolo11n.engine]
+python scripts/check_gpu.py --clip media/synthetic_1080p25.mp4 [--engine yolo11n.engine]
 """
 
 import argparse
@@ -14,7 +14,7 @@ def step(name, fn):
         out = fn()
         print(f"[ok]   {name} ({(time.perf_counter() - t) * 1000:.0f} ms){': ' + str(out) if out is not None else ''}")
         return out
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"[FAIL] {name}: {type(e).__name__}: {e}")
         sys.exit(1)
 
@@ -28,11 +28,23 @@ def main():
     import av
     from av.codec.hwaccel import HWAccel, hwdevices_available
 
-    step("PyAV FFmpeg has a CUDA hw device", lambda: ("cuda" in hwdevices_available()) or (_ for _ in ()).throw(
-        RuntimeError(f"available: {hwdevices_available()}; PyAV wheel lacks NVDEC, build av against an FFmpeg with --enable-nvdec")))
+    def has_cuda_device() -> str:
+        available = hwdevices_available()
+        if "cuda" not in available:
+            raise RuntimeError(
+                f"available: {available}; this PyAV build lacks NVDEC, build av against an FFmpeg with --enable-nvdec"
+            )
+        return "cuda"
+
+    step("PyAV FFmpeg has a CUDA hw device", has_cuda_device)
     import torch
 
-    step("PyTorch sees the GPU", lambda: torch.cuda.get_device_name(0) if torch.cuda.is_available() else (_ for _ in ()).throw(RuntimeError("no CUDA")))
+    def gpu_name() -> str:
+        if not torch.cuda.is_available():
+            raise RuntimeError("torch.cuda.is_available() is False")
+        return torch.cuda.get_device_name(0)
+
+    step("PyTorch sees the GPU", gpu_name)
 
     def decode_on_gpu():
         c = av.open(a.clip, hwaccel=HWAccel(device_type="cuda", allow_software_fallback=False, is_hw_owned=True))

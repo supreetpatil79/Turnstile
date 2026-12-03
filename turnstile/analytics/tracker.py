@@ -92,7 +92,7 @@ class CameraTracker:
             big = 1e6
             cost_g = np.where(cost <= self.p.gate_m, cost, big)
             rows, cols = linear_sum_assignment(cost_g)
-            for r, c in zip(rows, cols):
+            for r, c in zip(rows, cols, strict=True):
                 if cost_g[r, c] >= big:
                     continue
                 self._update(self.tracks[r], z[c], detections[c])

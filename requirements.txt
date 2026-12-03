@@ -1,6 +1,0 @@
-av>=14
-numpy
-psutil
-scipy
-pyyaml
-motmetrics

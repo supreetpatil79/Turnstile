@@ -7,3 +7,10 @@ auto.crt
 auto.key
 .claude/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+site/site.yaml

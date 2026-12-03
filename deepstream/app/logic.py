@@ -103,20 +103,34 @@ _UNIT = np.ones(32) / np.sqrt(32)  # position-only fusion: every track gets the 
 class TrackHub:
     """Collects per-camera tracker outputs, runs fusion at a fixed tick, counts, and publishes reports."""
 
-    def __init__(self, site: dict, tick_s: float = 0.2, report_s: float | None = None, track_log: Path | None = None,
-                 publish=None):
+    def __init__(
+        self,
+        site: dict,
+        tick_s: float = 0.2,
+        report_s: float | None = None,
+        track_log: Path | None = None,
+        publish=None,
+    ):
         self.tick_s = tick_s
         self.report_s = report_s or site.get("report_minutes", 15) * 60
         self.fusion = Fusion("position")
-        self.doors = DoorCounter([
-            Door(d["name"], np.array(d["a"], float), np.array(d["b"], float), np.array(d["inward"], float),
-                 d.get("count_offset_m", 1.5)) for d in site["doors"]
-        ])
+        self.doors = DoorCounter(
+            [
+                Door(
+                    d["name"],
+                    np.array(d["a"], float),
+                    np.array(d["b"], float),
+                    np.array(d["inward"], float),
+                    d.get("count_offset_m", 1.5),
+                )
+                for d in site["doors"]
+            ]
+        )
         self.queue = ZoneDwell(np.array(site["queue"]["polygon"], float))
         self.lock = threading.Lock()
         self._latest: dict[tuple[str, int], tuple[float, np.ndarray]] = {}
         self._prev: dict[tuple[str, int], tuple[float, np.ndarray]] = {}
-        self._window_start = None
+        self._window_start: float | None = None
         self._occ: list[int] = []
         self._qlen: list[int] = []
         self.track_log = track_log.open("a") if track_log else None
@@ -139,18 +153,32 @@ class TrackHub:
             prev = self._prev.get((cam, oid))
             vel = (xy - prev[1]) / max(1e-3, ts - prev[0]) if prev and ts > prev[0] else np.zeros(2)
             self._prev[(cam, oid)] = (ts, xy)
-            local.append(LocalTrack(cam, oid, np.array([xy[0], xy[1], vel[0], vel[1]]), np.eye(4), _UNIT.copy(),
-                                    hits=3, confirmed=True, gt=Counter()))
+            local.append(
+                LocalTrack(
+                    cam,
+                    oid,
+                    np.array([xy[0], xy[1], vel[0], vel[1]]),
+                    np.eye(4),
+                    _UNIT.copy(),
+                    hits=3,
+                    confirmed=True,
+                    gt=Counter(),
+                )
+            )
         glob = self.fusion.step(t, local)
         keys = [g.gid for g in glob]
         xy = np.array([g.pos for g in glob]).reshape(-1, 2)
-        self.doors.update(zip(keys, xy))
+        self.doors.update(zip(keys, xy, strict=True))
         self._qlen.append(self.queue.update(t, keys, xy))
         self._occ.append(len(glob))
         if self.track_log:
             for g in glob:
-                self.track_log.write(json.dumps({"t": round(t, 3), "gid": g.gid, "x": round(float(g.pos[0]), 3),
-                                                 "y": round(float(g.pos[1]), 3)}) + "\n")
+                self.track_log.write(
+                    json.dumps(
+                        {"t": round(t, 3), "gid": g.gid, "x": round(float(g.pos[0]), 3), "y": round(float(g.pos[1]), 3)}
+                    )
+                    + "\n"
+                )
         if self._window_start is None:
             self._window_start = t
         if t - self._window_start >= self.report_s:
@@ -158,11 +186,15 @@ class TrackHub:
         return glob
 
     def _report(self, t: float) -> None:
+        assert self._window_start is not None  # set by the first tick
         ins, outs = self.doors.take()
         waits = self.queue.take()
         report = {
-            "window_start": round(self._window_start, 1), "window_end": round(t, 1),
-            "footfall_in": ins, "footfall_out": outs, "footfall_in_total": sum(ins.values()),
+            "window_start": round(self._window_start, 1),
+            "window_end": round(t, 1),
+            "footfall_in": ins,
+            "footfall_out": outs,
+            "footfall_in_total": sum(ins.values()),
             "occupancy_mean": round(float(np.mean(self._occ)), 1) if self._occ else 0.0,
             "occupancy_peak": int(max(self._occ)) if self._occ else 0,
             "queue_len_mean": round(float(np.mean(self._qlen)), 2) if self._qlen else 0.0,

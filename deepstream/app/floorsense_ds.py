@@ -24,9 +24,8 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gst", "1.0")
-from gi.repository import GLib, Gst  # noqa: E402
-
 import pyds  # noqa: E402
+from gi.repository import GLib, Gst  # noqa: E402
 from prometheus_client import start_http_server  # noqa: E402
 from prometheus_client.core import REGISTRY, CounterMetricFamily, GaugeMetricFamily  # noqa: E402
 
@@ -58,10 +57,14 @@ class Metrics:
         self.ds_line_counts: dict[tuple[str, str], int] = {}
 
     def collect(self):
-        frames = CounterMetricFamily("turnstile_frames", "Frames by camera and final outcome.", labels=["cam", "outcome"])
+        frames = CounterMetricFamily(
+            "turnstile_frames", "Frames by camera and final outcome.", labels=["cam", "outcome"]
+        )
         rec = CounterMetricFamily("turnstile_received_frames", "Compressed frames received.", labels=["cam"])
         reconnects = CounterMetricFamily("turnstile_reconnects", "Camera reconnects.", labels=["cam"])
-        active = GaugeMetricFamily("turnstile_camera_active", "1 while the bitstream says something is moving.", labels=["cam"])
+        active = GaugeMetricFamily(
+            "turnstile_camera_active", "1 while the bitstream says something is moving.", labels=["cam"]
+        )
         for s in self.states:
             for k in OUTCOMES:
                 frames.add_metric([s.cam, k], s.counts.get(k, 0))
@@ -77,7 +80,9 @@ class Metrics:
         for door, n in self.hub.doors.ins.items():
             ff.add_metric([door], n)
         yield ff
-        dsl = GaugeMetricFamily("turnstile_ds_line_crossings", "nvdsanalytics per-camera cumulative line crossings.", labels=["cam", "line"])
+        dsl = GaugeMetricFamily(
+            "turnstile_ds_line_crossings", "nvdsanalytics per-camera cumulative line crossings.", labels=["cam", "line"]
+        )
         for (cam, line), n in self.ds_line_counts.items():
             dsl.add_metric([cam, line], n)
         yield dsl
@@ -89,6 +94,7 @@ def compressed_probe(origin: str):
         if buf is not None and buf.pts != Gst.CLOCK_TIME_NONE:
             state.on_compressed(buf.pts, buf.get_size(), not buf.has_flags(Gst.BufferFlags.DELTA_UNIT), origin)
         return Gst.PadProbeReturn.OK
+
     return probe
 
 
@@ -162,8 +168,14 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
     pipeline = Gst.Pipeline.new("floorsense")
 
     mux = make("nvstreammux", "mux")
-    for k, v in {"batch-size": n, "width": w, "height": h, "live-source": 1, "attach-sys-ts": True,
-                 "batched-push-timeout": int(1e6 / site.get("fps", 25))}.items():
+    for k, v in {
+        "batch-size": n,
+        "width": w,
+        "height": h,
+        "live-source": 1,
+        "attach-sys-ts": True,
+        "batched-push-timeout": int(1e6 / site.get("fps", 25)),
+    }.items():
         mux.set_property(k, v)
     pipeline.add(mux)
 
@@ -171,7 +183,12 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
         src = make("nvurisrcbin", f"src-{cam['id']}")
         src.set_property("uri", cam["url"])
         if cam["url"].startswith("rtsp://"):
-            for k, v in {"rtsp-reconnect-interval": 2, "rtsp-reconnect-attempts": -1, "latency": 200, "select-rtp-protocol": 4}.items():
+            for k, v in {
+                "rtsp-reconnect-interval": 2,
+                "rtsp-reconnect-attempts": -1,
+                "latency": 200,
+                "select-rtp-protocol": 4,
+            }.items():
                 src.set_property(k, v)
         else:
             src.set_property("file-loop", True)
@@ -201,8 +218,9 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
     pgie.link(tracker)
     tracker.link(analytics)
     analytics.link(sink)
-    analytics.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, analytics_probe,
-                                              (states, cams, FloorProjector(site), hub, metrics))
+    analytics.get_static_pad("src").add_probe(
+        Gst.PadProbeType.BUFFER, analytics_probe, (states, cams, FloorProjector(site), hub, metrics)
+    )
     return pipeline
 
 
@@ -219,7 +237,9 @@ def main() -> None:
     ap.add_argument("--mqtt", help="host:port to also publish reports to (topic floorsense/<site>/reports)")
     ap.add_argument("--track-log", help="fused tracks as JSON lines, for scoring against ground truth")
     ap.add_argument("--report-s", type=float, help="report interval override in seconds")
-    ap.add_argument("--stall-s", type=float, default=30.0, help="exit (and let the supervisor restart) if no batch for this long")
+    ap.add_argument(
+        "--stall-s", type=float, default=30.0, help="exit (and let the supervisor restart) if no batch for this long"
+    )
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     Path(args.workdir).mkdir(parents=True, exist_ok=True)
@@ -228,11 +248,19 @@ def main() -> None:
     sizes = {tuple(c["image_size"]) for c in site["cameras"]}
     if len(sizes) != 1:
         raise SystemExit("all cameras must share one analytics stream size (the muxer resolution)")
-    states = [SourceState(c["id"], site.get("fps", 25), args.policy, args.stride, c.get("empty_bytes")) for c in site["cameras"]]
+    states = [
+        SourceState(c["id"], site.get("fps", 25), args.policy, args.stride, c.get("empty_bytes"))
+        for c in site["cameras"]
+    ]
 
-    publishers = []
-    reports_file = Path(args.reports).open("a")
-    publishers.append(lambda r: (reports_file.write(json.dumps(r) + "\n"), reports_file.flush()))
+    reports_path = Path(args.reports)
+
+    def append_report(report: dict) -> None:
+        # one write every 15 minutes: open per write, so nothing stays open and log rotation just works
+        with reports_path.open("a") as f:
+            f.write(json.dumps(report) + "\n")
+
+    publishers = [append_report]
     if args.mqtt:
         import paho.mqtt.client as mqtt
 
@@ -242,8 +270,12 @@ def main() -> None:
         client.loop_start()
         topic = f"floorsense/{site['site']}/reports"
         publishers.append(lambda r: client.publish(topic, json.dumps(r), qos=1))
-    hub = TrackHub(site, report_s=args.report_s, track_log=Path(args.track_log) if args.track_log else None,
-                   publish=lambda r: [p(r) for p in publishers])
+    hub = TrackHub(
+        site,
+        report_s=args.report_s,
+        track_log=Path(args.track_log) if args.track_log else None,
+        publish=lambda r: [p(r) for p in publishers],
+    )
 
     metrics = Metrics(states, hub)
     REGISTRY.register(metrics)
@@ -255,7 +287,7 @@ def main() -> None:
 
     def on_bus(_bus, msg):
         if msg.type == Gst.MessageType.ERROR:
-            err, dbg = msg.parse_error()
+            err, _dbg = msg.parse_error()
             src = msg.src.get_name() if msg.src else "?"
             # a camera erroring is routine (nvurisrcbin reconnects); anything else is fatal
             log.error("%s: %s", src, err.message)
@@ -284,7 +316,6 @@ def main() -> None:
         loop.run()
     finally:
         pipeline.set_state(Gst.State.NULL)
-        reports_file.close()
     stalled = metrics.last_batch is not None and time.time() - metrics.last_batch > args.stall_s
     sys.exit(1 if stalled else 0)
 

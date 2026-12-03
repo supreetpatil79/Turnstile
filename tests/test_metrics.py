@@ -15,8 +15,12 @@ def test_perfect_tracking_scores_one():
     for i in range(len(a)):
         ev.update(["p", "q"], np.array([a[i], b[i]]), [1, 2], np.array([a[i], b[i]]))
     m = ev.compute()
-    assert m["MOTA"] == 1.0 and m["IDF1"] == 1.0 and m["ID_switches"] == 0
-    assert m["HOTA"] == 1.0 and m["DetA"] == 1.0 and m["AssA"] == 1.0
+    assert m["MOTA"] == 1.0
+    assert m["IDF1"] == 1.0
+    assert m["ID_switches"] == 0
+    assert m["HOTA"] == 1.0
+    assert m["DetA"] == 1.0
+    assert m["AssA"] == 1.0
 
 
 def test_id_swap_halves_association_not_detection():
@@ -42,7 +46,8 @@ def test_misses_and_false_positives_hit_detection():
         else:
             ev.update(["p"], a[i][None], [1, 9], np.array([a[i], a[i] + [20, 0]]))  # hit + far false positive
     m = ev.compute()
-    assert m["MODA"] < 0.1 and m["DetA"] < 0.5
+    assert m["MODA"] < 0.1
+    assert m["DetA"] < 0.5
 
 
 def test_localisation_error_lowers_loca_only():
@@ -51,7 +56,8 @@ def test_localisation_error_lowers_loca_only():
     for i in range(len(a)):
         ev.update(["p"], a[i][None], [1], (a[i] + [0.27, 0])[None])
     m = ev.compute()
-    assert m["MOTA"] == 1.0 and m["IDF1"] == 1.0
+    assert m["MOTA"] == 1.0
+    assert m["IDF1"] == 1.0
     # sim 0.73: matched at the 14 alphas <= 0.70, unmatched at the 5 above (TrackEval counts LocA as 1 there)
     assert abs(m["LocA"] - (14 * 0.73 + 5 * 1.0) / 19) < 0.005
     assert m["HOTA"] < 0.9

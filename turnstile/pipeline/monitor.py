@@ -68,7 +68,12 @@ class Monitor:
 
     def state(self) -> dict:
         with self._lock:
-            return {"latest": self.latest, "history": list(self.history), "events": self._events(), "started": self.t_start}
+            return {
+                "latest": self.latest,
+                "history": list(self.history),
+                "events": self._events(),
+                "started": self.t_start,
+            }
 
     def _events(self) -> list[dict]:
         if not self.events_path or not self.events_path.exists():
@@ -93,7 +98,10 @@ class Monitor:
         for cam, row in snap["cams"].items():
             for k in OUTCOMES:
                 lines.append(f'turnstile_frames_total{{cam="{cam}",outcome="{k}"}} {row[k]}')
-        lines += ["# HELP turnstile_lag_seconds How far decode trails the camera's live edge.", "# TYPE turnstile_lag_seconds gauge"]
+        lines += [
+            "# HELP turnstile_lag_seconds How far decode trails the camera's live edge.",
+            "# TYPE turnstile_lag_seconds gauge",
+        ]
         lines += [f'turnstile_lag_seconds{{cam="{c}"}} {r["lag_s"]}' for c, r in snap["cams"].items()]
         lines += ["# HELP turnstile_reconnects_total Camera reconnects.", "# TYPE turnstile_reconnects_total counter"]
         lines += [f'turnstile_reconnects_total{{cam="{c}"}} {r["reconnects"]}' for c, r in snap["cams"].items()]

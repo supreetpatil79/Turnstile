@@ -42,18 +42,28 @@ def bands(pairs: list[tuple[dict, dict]], q: float = 90.0) -> dict:
     """Per metric: the q-th percentile of |live - recount| / recount, and the mean signed bias."""
     out = {}
     for k in KEYS:
-        rel = [(lv[k] - rc[k]) / max(1.0, abs(rc[k])) for lv, rc in pairs if lv.get(k) is not None and rc.get(k) is not None]
+        rel = [
+            (lv[k] - rc[k]) / max(1.0, abs(rc[k]))
+            for lv, rc in pairs
+            if lv.get(k) is not None and rc.get(k) is not None
+        ]
         if rel:
-            out[k] = {"band_pct": round(100 * float(np.percentile(np.abs(rel), q)), 2),
-                      "bias_pct": round(100 * float(np.mean(rel)), 2), "windows": len(rel)}
+            out[k] = {
+                "band_pct": round(100 * float(np.percentile(np.abs(rel), q)), 2),
+                "bias_pct": round(100 * float(np.mean(rel)), 2),
+                "windows": len(rel),
+            }
     return out
 
 
 def annotate(report: dict, band: dict) -> dict:
     """Attach the error band to a live report."""
     out = dict(report)
-    out["audit"] = {k: {"value": report.get(k), "band_pct": b["band_pct"], "bias_pct": b["bias_pct"], "windows": b["windows"]}
-                    for k, b in band.items() if k in report}
+    out["audit"] = {
+        k: {"value": report.get(k), "band_pct": b["band_pct"], "bias_pct": b["bias_pct"], "windows": b["windows"]}
+        for k, b in band.items()
+        if k in report
+    }
     return out
 
 
@@ -63,8 +73,13 @@ def audit_files(live_path: Path, recount_path: Path, q: float = 90.0) -> dict:
     b = bands(pairs, q)
     worst = sorted(pairs, key=lambda p: -abs(p[0]["footfall_in_total"] - p[1]["footfall_in_total"]))[:5]
     return {
-        "windows_live": len(live), "windows_recount": len(recount), "paired": len(pairs), "quantile": q,
+        "windows_live": len(live),
+        "windows_recount": len(recount),
+        "paired": len(pairs),
+        "quantile": q,
         "bands": b,
-        "worst_footfall_windows": [{"window_start": lv["window_start"], "live": lv["footfall_in_total"],
-                                    "recount": rc["footfall_in_total"]} for lv, rc in worst],
+        "worst_footfall_windows": [
+            {"window_start": lv["window_start"], "live": lv["footfall_in_total"], "recount": rc["footfall_in_total"]}
+            for lv, rc in worst
+        ],
     }

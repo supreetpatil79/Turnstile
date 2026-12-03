@@ -40,7 +40,7 @@ class ActivityParams:
 
 def calibrate_empty(sizes: list[int], keys: list[bool]) -> float:
     """Empty-scene level from frames recorded while the building is closed: median P-frame size."""
-    p = [s for s, k in zip(sizes, keys) if not k]
+    p = [s for s, k in zip(sizes, keys, strict=True) if not k]
     return float(np.median(p)) if p else 0.0
 
 
@@ -58,7 +58,7 @@ class ActivityDetector:
         self.ewma = 0.0
         self.active = not self.calibrated
         self.n = 0
-        self._last_hot = -10**9
+        self._last_hot = -(10**9)
         self._active_since = 0
         self._empty = self.baseline
 

@@ -17,6 +17,7 @@ loss in a clean interval is "unexplained" and is the number that has to be zero.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import random
@@ -49,10 +50,13 @@ TAIL_S = 15.0  # losses up to this long after a fault ends are still charged to 
 LOSS_KEYS = ("lost_upstream", "dropped_queue", "dropped_stale")
 
 
-def make_schedule(cams: list[str], hours: float, mean_gap_s: float, seed: int, stream_mbps: float, warmup_s: float = 60.0) -> list[dict]:
+def make_schedule(
+    cams: list[str], hours: float, mean_gap_s: float, seed: int, stream_mbps: float, warmup_s: float = 60.0
+) -> list[dict]:
     rng = random.Random(seed)
-    kinds, weights = zip(*((k, w) for k, (w, _) in FAULTS.items()))
-    t, end, out = warmup_s, hours * 3600, []
+    kinds, weights = zip(*((k, w) for k, (w, _) in FAULTS.items()), strict=True)
+    t, end = warmup_s, hours * 3600
+    out: list[dict] = []
     while True:
         t += rng.expovariate(1 / mean_gap_s)
         if t >= end:
@@ -60,7 +64,11 @@ def make_schedule(cams: list[str], hours: float, mean_gap_s: float, seed: int, s
         kind = rng.choices(kinds, weights)[0]
         lo, hi = FAULTS[kind][1]
         spec = {"at": round(t, 1), "for": round(rng.uniform(lo, hi), 1), "fault": kind}
-        spec["cams"] = "*" if kind in ("bandwidth", "latency") and rng.random() < 0.15 else rng.sample(cams, k=1 if rng.random() < 0.8 else min(3, len(cams)))
+        spec["cams"] = (
+            "*"
+            if kind in ("bandwidth", "latency") and rng.random() < 0.15
+            else rng.sample(cams, k=1 if rng.random() < 0.8 else min(3, len(cams)))
+        )
         if kind == "bandwidth":
             spec["mbps"] = round(stream_mbps * rng.uniform(0.3, 1.0), 2)
         if kind == "latency":
@@ -85,7 +93,12 @@ class Rebooter(threading.Thread):
             for cam in spec["cams"]:
                 i = int(cam[3:]) - 1
                 (self.b.kill_camera if kind == "start" else self.b.restart_camera)(i)
-            rec = {"t": round(time.monotonic() - self.t0, 3), "wall": round(time.time(), 3), "event": f"fault_{kind}", **spec}
+            rec = {
+                "t": round(time.monotonic() - self.t0, 3),
+                "wall": round(time.time(), 3),
+                "event": f"fault_{kind}",
+                **spec,
+            }
             with self.events.open("a") as f:
                 f.write(json.dumps(rec) + "\n")
             log.info("%s", json.dumps(rec))
@@ -135,7 +148,9 @@ class ExternalPipeline:
         for cam, c in cams.items():
             row = {k: int(c.get(k, 0)) for k in ("processed", "skipped", *LOSS_KEYS, "reconnects")}
             # Turnstile's own /metrics has no received counter: every received frame ends in a non-lost bucket
-            row["received"] = int(c.get("received", row["processed"] + row["skipped"] + row["dropped_queue"] + row["dropped_stale"]))
+            row["received"] = int(
+                c.get("received", row["processed"] + row["skipped"] + row["dropped_queue"] + row["dropped_stale"])
+            )
             row["lag_s"] = c.get("lag_s", 0.0)
             out[cam] = row
         rss = extra.get("process_resident_memory_bytes")
@@ -149,9 +164,19 @@ class ExternalPipeline:
         }
 
 
-def soak(building: Building, cfg_factory, hours: float, out_dir: Path, seed: int = 1, mean_gap_s: float = 120.0,
-         stream_mbps: float = 3.0, relay_port: int = 9554, stream: str = "main", dashboard_port: int | None = 8088,
-         external_metrics: str | None = None) -> Path:
+def soak(
+    building: Building,
+    cfg_factory,
+    hours: float,
+    out_dir: Path,
+    seed: int = 1,
+    mean_gap_s: float = 120.0,
+    stream_mbps: float = 3.0,
+    relay_port: int = 9554,
+    stream: str = "main",
+    dashboard_port: int | None = 8088,
+    external_metrics: str | None = None,
+) -> Path:
     """`external_metrics`: don't start a pipeline; score the one already pointed at the relay (e.g. DeepStream)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     events = out_dir / "events.jsonl"
@@ -161,7 +186,9 @@ def soak(building: Building, cfg_factory, hours: float, out_dir: Path, seed: int
     (out_dir / "schedule.json").write_text(json.dumps(schedule, indent=1))
 
     stop = threading.Event()
-    relay = Relay(relay_port, ("127.0.0.1", building.rtsp_port), [s for s in schedule if s["fault"] != "reboot"], events)
+    relay = Relay(
+        relay_port, ("127.0.0.1", building.rtsp_port), [s for s in schedule if s["fault"] != "reboot"], events
+    )
     threading.Thread(target=lambda: asyncio.run(relay.serve()), name="relay", daemon=True).start()
     time.sleep(0.5)
     t0 = relay.t0  # schedule times are relative to this
@@ -183,8 +210,10 @@ def soak(building: Building, cfg_factory, hours: float, out_dir: Path, seed: int
         def sample() -> dict:
             snap = pipe.ledger.snapshot()
             return {
-                "cams": {c: {k: r[k] for k in ("received", "processed", "skipped", *LOSS_KEYS, "reconnects", "lag_s")}
-                         for c, r in snap["cams"].items()},
+                "cams": {
+                    c: {k: r[k] for k in ("received", "processed", "skipped", *LOSS_KEYS, "reconnects", "lag_s")}
+                    for c, r in snap["cams"].items()
+                },
                 "p99_ms": snap["totals"]["p99_ms"],
                 "rss_mb": round(sum(p.memory_info().rss for p in procs) / 2**20, 1),
                 "threads": sum(p.num_threads() for p in procs),
@@ -192,8 +221,20 @@ def soak(building: Building, cfg_factory, hours: float, out_dir: Path, seed: int
                 "stages": snap.get("stages", {}),
             }
 
-    (out_dir / "config.json").write_text(json.dumps({"hours": hours, "seed": seed, "mean_gap_s": mean_gap_s, "faults": len(schedule),
-                                                       "stream": stream, "pipeline": pipeline_desc}, indent=1, default=str))
+    (out_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "hours": hours,
+                "seed": seed,
+                "mean_gap_s": mean_gap_s,
+                "faults": len(schedule),
+                "stream": stream,
+                "pipeline": pipeline_desc,
+            },
+            indent=1,
+            default=str,
+        )
+    )
     log.info("soak: %d cameras, %.2f h, %d scheduled faults -> %s", len(cams), hours, len(schedule), out_dir)
 
     end = t0 + hours * 3600
@@ -206,8 +247,17 @@ def soak(building: Building, cfg_factory, hours: float, out_dir: Path, seed: int
             except OSError as e:  # an external pipeline restarting is itself something to record
                 log.warning("metrics unavailable: %s", e)
                 with events.open("a") as f:
-                    f.write(json.dumps({"t": round(time.monotonic() - t0, 3), "wall": round(time.time(), 3),
-                                        "event": "pipeline_unreachable", "error": str(e)}) + "\n")
+                    f.write(
+                        json.dumps(
+                            {
+                                "t": round(time.monotonic() - t0, 3),
+                                "wall": round(time.time(), 3),
+                                "event": "pipeline_unreachable",
+                                "error": str(e),
+                            }
+                        )
+                        + "\n"
+                    )
                 continue
             rec = {"t": round(time.monotonic() - t0, 2), "wall": round(time.time(), 2), **rec}
             snaps.write(json.dumps(rec) + "\n")
@@ -244,7 +294,7 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
     explained: dict[str, dict[str, int]] = {}
     unexplained: dict[str, int] = dict.fromkeys(cams, 0)
     unexplained_intervals: list[dict] = []
-    for prev, cur in zip(rows, rows[1:]):
+    for prev, cur in itertools.pairwise(rows):
         a, b = prev["t"], cur["t"]
         for cam in cams:
             p, c = prev["cams"].get(cam), cur["cams"].get(cam)
@@ -260,8 +310,9 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
                     explained[kind][cam] += lost
             else:
                 unexplained[cam] += lost
-                unexplained_intervals.append({"cam": cam, "t": [a, b], "frames": lost,
-                                              **{k: c[k] - p[k] for k in LOSS_KEYS}})
+                unexplained_intervals.append(
+                    {"cam": cam, "t": [a, b], "frames": lost, **{k: c[k] - p[k] for k in LOSS_KEYS}}
+                )
 
     # recovery overhead: for single-camera cuts and reboots, how much video was lost beyond the fault itself
     recovery = []
@@ -271,21 +322,38 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
             continue
         cam, start, end = spec["cams"][0], spec["at"], spec["at"] + spec["for"]
         # an earlier fault on this camera that is still being charged would be counted as this one's overhead
-        if any(o is not spec and (o["cams"] == "*" or cam in o["cams"]) and o["at"] < start and o["at"] + o["for"] + TAIL_S > start
-               for o in schedule):
+        if any(
+            o is not spec
+            and (o["cams"] == "*" or cam in o["cams"])
+            and o["at"] < start
+            and o["at"] + o["for"] + TAIL_S > start
+            for o in schedule
+        ):
             continue
-        if any(o is not spec and (o["cams"] == "*" or cam in o["cams"]) and start <= o["at"] < end + TAIL_S for o in schedule):
+        if any(
+            o is not spec and (o["cams"] == "*" or cam in o["cams"]) and start <= o["at"] < end + TAIL_S
+            for o in schedule
+        ):
             continue
         i0 = max((i for i, t in enumerate(times) if t <= start), default=None)
         i1 = min((i for i, t in enumerate(times) if t >= end + TAIL_S), default=None)
         if i0 is None or i1 is None or cam not in rows[i0]["cams"]:
             continue
         lost = sum(rows[i1]["cams"][cam][k] - rows[i0]["cams"][cam][k] for k in LOSS_KEYS)
-        recovery.append({"fault": spec["fault"], "cam": cam, "for_s": spec["for"], "lost_s": round(lost / fps, 1),
-                         "overhead_s": round(lost / fps - spec["for"], 1)})
+        recovery.append(
+            {
+                "fault": spec["fault"],
+                "cam": cam,
+                "for_s": spec["for"],
+                "lost_s": round(lost / fps, 1),
+                "overhead_s": round(lost / fps - spec["for"], 1),
+            }
+        )
 
     last = rows[-1]
-    totals = {k: sum(last["cams"][c][k] for c in cams) for k in ("received", "processed", "skipped", *LOSS_KEYS, "reconnects")}
+    totals = {
+        k: sum(last["cams"][c][k] for c in cams) for k in ("received", "processed", "skipped", *LOSS_KEYS, "reconnects")
+    }
     expected = totals["received"] + totals["lost_upstream"]
 
     # leak check: slope of memory / threads / fds after the first 10 minutes
@@ -305,10 +373,13 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
         "processed_pct": round(100 * totals["processed"] / expected, 3) if expected else None,
         "loss_by_fault": {k: sum(v.values()) for k, v in explained.items()},
         "recovery_overhead_s": {
-            k: {"median": round(float(np.median([r["overhead_s"] for r in recovery if r["fault"] == k])), 1),
+            k: {
+                "median": round(float(np.median([r["overhead_s"] for r in recovery if r["fault"] == k])), 1),
                 "max": max(r["overhead_s"] for r in recovery if r["fault"] == k),
-                "n": sum(1 for r in recovery if r["fault"] == k)}
-            for k in ("down", "reboot") if any(r["fault"] == k for r in recovery)
+                "n": sum(1 for r in recovery if r["fault"] == k),
+            }
+            for k in ("down", "reboot")
+            if any(r["fault"] == k for r in recovery)
         },
         "unexplained_loss_frames": sum(unexplained.values()),
         "unexplained_by_cam": {c: n for c, n in unexplained.items() if n},
