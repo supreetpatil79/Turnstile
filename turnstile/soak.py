@@ -11,7 +11,9 @@ Faults:
 
 Every 10 s a snapshot (cumulative ledger, memory, threads, file handles) is appended to
 snapshots.jsonl. The report attributes each interval's losses to the faults active in it;
-loss in a clean interval is "unexplained" and is the number that has to be zero.
+loss in a clean interval is "unexplained" and is the number that has to be zero. The first
+WARMUP_S seconds carry no faults: an external pipeline is still connecting to its cameras then,
+so loss there is reported on its own as start-up loss, not hidden and not called unexplained.
 """
 
 from __future__ import annotations
@@ -46,13 +48,14 @@ FAULTS = {
 }
 _PROM_LINE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+(\S+)")
 _PROM_LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
+WARMUP_S = 60.0  # no faults before this; the pipeline connects to its cameras
 TAIL_S = 15.0  # losses up to this long after a fault ends are still charged to it (reconnect, catch-up)
 LOSS_KEYS = ("lost_upstream", "dropped_queue", "dropped_stale")
 COUNT_KEYS = ("received", "processed", "skipped", *LOSS_KEYS, "reconnects")
 
 
 def make_schedule(
-    cams: list[str], hours: float, mean_gap_s: float, seed: int, stream_mbps: float, warmup_s: float = 60.0
+    cams: list[str], hours: float, mean_gap_s: float, seed: int, stream_mbps: float, warmup_s: float = WARMUP_S
 ) -> list[dict]:
     rng = random.Random(seed)
     kinds, weights = zip(*((k, w) for k, (w, _) in FAULTS.items()), strict=True)
@@ -238,6 +241,7 @@ def soak(
                 "seed": seed,
                 "mean_gap_s": mean_gap_s,
                 "faults": len(schedule),
+                "warmup_s": WARMUP_S,
                 "stream": stream,
                 "pipeline": pipeline_desc,
             },
@@ -357,6 +361,9 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
     events_path = out_dir / "events.jsonl"
     events = [json.loads(x) for x in events_path.read_text().splitlines() if x.strip()] if events_path.exists() else []
     unreachable = sum(1 for e in events if e.get("event") == "pipeline_unreachable")
+    config_path = out_dir / "config.json"
+    warmup_s = json.loads(config_path.read_text()).get("warmup_s", 0.0) if config_path.exists() else 0.0
+    startup: dict[str, int] = {}
     cams = sorted(rows[-1]["cams"])
     windows = _faults_by_cam(schedule, cams)
     explained: dict[str, dict[str, int]] = {}
@@ -372,7 +379,9 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
             if lost <= 0:
                 continue
             active = [kind for (s, e, kind) in windows[cam] if s < b and e > a]
-            if active:
+            if a < warmup_s and not active:  # still connecting: no fault can be running yet
+                startup[cam] = startup.get(cam, 0) + lost
+            elif active:
                 for kind in set(active):
                     explained.setdefault(kind, {}).setdefault(cam, 0)
                     explained[kind][cam] += lost
@@ -455,6 +464,8 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
         "restart_loss_frames_upper": restart_loss,
         "restart_events": restarts[:50],
         "pipeline_unreachable_samples": unreachable,
+        "startup_window_s": warmup_s,
+        "startup_loss_frames": sum(startup.values()),
         "unexplained_loss_frames": sum(unexplained.values()),
         "unexplained_by_cam": {c: n for c, n in unexplained.items() if n},
         "unexplained_intervals": unexplained_intervals[:50],

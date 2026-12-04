@@ -68,3 +68,27 @@ def test_leak_slope_ignores_the_restart_drop(tmp_path):
     assert rep["restarts"] == 1
     assert rep["leak_window_start_t"] > 3000
     assert rep["rss_mb"]["slope_mb_per_h"] == 0.0
+
+
+def test_loss_while_connecting_is_startup_loss_not_unexplained(tmp_path):
+    def lossy(t, received, lost):
+        row = snap(t, received)
+        row["cams"]["cam01"]["lost_upstream"] = lost
+        return row
+
+    # 40 frames lost while the pipeline connects (before the 60 s fault-free start), 10 more later
+    write(tmp_path, [lossy(10, 100, 0), lossy(20, 300, 40), lossy(70, 1500, 40), lossy(80, 1740, 50)])
+    (tmp_path / "config.json").write_text(json.dumps({"warmup_s": 60.0}))
+    rep = summarize(tmp_path)
+    assert rep["startup_loss_frames"] == 40
+    assert rep["unexplained_loss_frames"] == 10  # after start-up a clean interval's loss is unexplained
+    assert rep["frames"]["lost_upstream"] == 50  # and the totals still carry all of it
+
+
+def test_without_a_startup_window_all_clean_loss_is_unexplained(tmp_path):
+    rows = [snap(10, 100), snap(20, 300)]
+    rows[1]["cams"]["cam01"]["lost_upstream"] = 40
+    write(tmp_path, rows)
+    rep = summarize(tmp_path)
+    assert rep["startup_loss_frames"] == 0
+    assert rep["unexplained_loss_frames"] == 40
