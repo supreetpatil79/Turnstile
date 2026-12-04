@@ -14,3 +14,11 @@ htmlcov/
 *.egg-info/
 build/
 site/site.yaml
+# model artifacts (built on the GPU box) and what deepstream/export_model.sh leaves behind
+models/
+*.engine
+*.onnx
+*.pt
+DeepStream-Yolo/
+.export-venv/
+export_yolo11.py
