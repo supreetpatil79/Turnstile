@@ -132,6 +132,85 @@ Caveats: the rendered people are flat shapes on a textured floor and the noise m
 
 `turnstile audit --live reports.jsonl --recount recount.jsonl`: the DeepStream app re-runs the day's recordings overnight with `--policy all`, and each live 15-minute report is published with the p90 relative difference between live and recount over recent days, plus its bias. This measures what live shortcuts cost (scheduling, a camera stalled live but recorded fine); the detector's own error is measured against ground truth. Built and unit-tested; it needs real recordings to produce bands.
 
+## 8. Results on an RTX 4070
+
+Ryzen 9 9950X3D (28 threads visible to WSL), RTX 4070 12 GB, Windows 11 with WSL2 Ubuntu 24.04 (kernel 6.18.58), driver 621.40. Python stack: torch 2.15.0 (CUDA 13.2), torchvision 0.29.2, TensorRT 11.5.0.63, ultralytics 8.4.226, PyAV 19.0.2. Profilers: Nsight Systems 2026.5.2, py-spy 0.4.4, sysstat `pidstat`. The GPU also drives the Windows desktop: with nothing running, `nvidia-smi` reads 10.4% SM (`results/gpu-idle-before.json`), and every GPU % from `nvidia-smi dmon` below includes that. The Nsight "GPU busy" figures count only this process's kernels and copies.
+
+Footage is real: six MOT17 static-camera sequences (01, 02, 03, 04, 08, 09; CC BY-NC-SA 3.0, kept in `media/`, not committed), re-encoded as 1080p25 H.264 at ~2.7 Mbit/s main streams and 640x360 substreams, each served as its own RTSP camera; camera *i* plays sequence *i* mod 6 (`sim/building.py`). Rendered footage is used only for the scheduler and counting logic.
+
+### 8.1 The posting's problem: behind at eight streams, GPU mostly idle
+
+The trial runbook ([trial-runbook.md](trial-runbook.md)) says to measure the existing pipeline at 4 and 8 streams, profile it, fix the first bottleneck the profile names, re-measure, and repeat. Here the "existing pipeline" is `--arch naive` (`turnstile/pipeline/naive.py`), written the way such pipelines usually start: each camera thread decodes on the CPU, converts to BGR, and calls Ultralytics YOLO11n (PyTorch, 640 px) on that one frame. Each frame is uploaded to the GPU on its own and its results are copied back, and every frame's Python runs under one GIL.
+
+Every stage was run with `scripts/bench_stage.sh NAME CAMS [args]`, which wraps `turnstile sweep --cams CAMS [args] --clip <6 MOT17 main clips> --sub-clip <their substreams> --duration 45 --warmup 15` with `nvidia-smi dmon -s ucm -d 1` alongside. Each profile was taken with `scripts/profile_stage.sh NAME CAMS [args]`: `nsys profile -t cuda,nvtx,osrt --delay 25 --duration 20` on one run, then on a second run `pidstat -u -t`, `py-spy record` of all threads and of only the GIL holder (`--gil`), and three `py-spy dump`s. Outputs are in `results/A/<stage>/` and `results/profiles/`; `scripts/analyze_profile.py` reduces each profile to `<name>-summary.txt`.
+
+**Before: the naive pipeline** (`--arch naive --detector yolo --weights yolo11n.pt --size 1920x1080`):
+
+| streams | frames/s offered | processed | lag at end | p99 latency | GPU % (dmon) | CPU |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 100 | 69.5 fps | 13.0 s | 12.8 s | 37.3 | 2.5 cores |
+| 8 | 200 | 45.6 fps | 20.8 s | 23.1 s | 36.2 | 2.5 cores |
+
+It falls behind at four streams, and adding four more makes it process *fewer* frames. The camera clock runs on while the readers block, so the RTSP buffers fill and frames are lost upstream (611 at 4 streams, 700 at 8, counted by the ledger). The GPU reads 36% in `nvidia-smi`, 10.4 points of which are the desktop.
+
+What the 8-stream profile says (`results/profiles/a0-naive-summary.txt`):
+
+- **Nsight Systems:** the GPU is busy 21.2% of the 20 s window. 16,242 kernels/s at a mean of 12.8 µs each, about 360 kernel launches per frame. `cudaLaunchKernel` is 81% of CUDA API time. Host-to-device copies are only 32 MB/s, so the copies are not the problem.
+- **py-spy:** 87.6% of all samples are inside `YoloDetector.__call__` → `Model.predict`, and the thread holding the GIL is in PyTorch module code (`Conv2d._conv_forward`, `silu`, `C2f.forward`) 85.8% of the time. Decode and colour conversion are about 1 ms each per frame.
+- **pidstat:** eight camera threads at 27-32% CPU each, 249% in total. None is pinned, but together they add up to one GIL.
+
+So the bottleneck is batch-1 PyTorch inference whose CPU launch overhead runs under one GIL. The GPU sits idle between hundreds of tiny kernels, waiting for Python to launch the next one. CPU decode is not the problem yet. The 200 ms of timeline below shows it: sparse kernel slivers on the GPU row, and four of the eight camera threads launching CUDA calls in turn.
+
+![Nsight Systems, naive pipeline at 8 streams: 200 ms](img/nsys-naive-8cams.png)
+
+**The fixes, one at a time.** Each row is one change, re-measured at 4, 8, 16 and 30 streams. "Sustained" means the largest of those counts with ≥ 99.9% of frames processed and nothing lost upstream. The 30-stream columns show where the next limit appeared.
+
+| stage | change (commit) | sustained | 8 streams: p99 / GPU % | 16 streams: processed | 30 streams: processed of 750 fps, p99, GPU %, NVDEC %, CPU | next bottleneck, from the profile |
+|---|---|---:|---|---:|---|---|
+| a0 | naive baseline (9819a3f) | none | 23.1 s / 36.2 | – | – | batch-1 PyTorch launches under the GIL |
+| a1 | one batching worker: `--arch threads --batch 16 --workers 1`; detector warmed before the cameras start (6c1a477), after a first run caught the worker still importing torchvision under GIL starvation | 8 | 220.2 ms / 37.6 | 0.7% | 0 fps | at 16: camera threads hold the GIL in 83.5% of samples, in PyAV's demux call; GPU busy 3.7% (`a1-batch-16cams`) |
+| a2 | stop PyAV's read timeout from taking the GIL on every socket read (522f6a1) | 16 | 34.0 ms / 37.6 | 100% | 397.5 fps, 225 ms, 35.2, –, 5.4 cores | the one worker thread pinned at 87% CPU on CPU decode, colour conversion, letterbox and NMS (`a2-gil-30cams`) |
+| a3 | NVDEC decode: `--hwaccel cuda` | 16 | 33.3 ms / 38.1 | 99.9% | 378.6 fps, 242 ms, 45.5, 66.7, 6.6 cores | decoded frames downloaded to the host at 2.3 GB/s for CPU colour conversion; the worker still at 75% CPU (`a3-nvdec-30cams`) |
+| a4 | frames stay on the GPU: `--arch cuda` (NVDEC planes to torch via DLPack, resize on the GPU, PyTorch YOLO11n); CUDA context flags fixed so FFmpeg and torch share it (a2b91cf) | 8 | 62.2 ms / 37.5 | 3.7% | 0 fps | per-frame NV12→RGB in 30 camera threads under the GIL: `nv12_to_rgb` 43.6% of GIL samples, a host→device copy and sync per frame; GPU busy 8.6% (`a4-gpu-resident-30cams`) |
+| a5 | TensorRT engine (batch 1-32, 384x640, FP16) through Ultralytics: `--weights yolo11n.engine` | 8 | 36.7 ms / 38.0 | 5.2% | 0 fps | unchanged: inference was not the limit |
+| a6 | copy the colour matrix to the GPU once (330a513) | 8 | 35.9 ms / 35.8 | 20.7% | 0 fps | `nv12_to_rgb` still 41.5% of GIL samples, launched once per frame (`a6-matrix-cached-30cams`) |
+| a7 | convert per batch in the worker, on the detector's own CUDA stream (ba4274e) | 16 | 25.7 ms / 29.7 | 100% | 633.5 fps, 136 ms, 41.0, 67.2, 1.9 cores | worker at 78.7% CPU; Ultralytics NMS and box scaling, with 273 MB/s of predictions copied to the host (`a7-batched-convert-30cams`) |
+| a8 | call the TensorRT engine directly and run one batched NMS on the GPU (ee8e06e) | **30** | 21.7 ms / 30.2 | 100% | **749.8 fps (100%), 27.4 ms, 36.0, 67.5, 1.5 cores** | worker at 49% CPU; GPU busy 30.7% (`a8-direct-trt-30cams`) |
+
+The full numbers per stage are in `results/A/<stage>/sweep.csv`. The commands, from the repo root with the venv on `PATH`:
+
+```bash
+scripts/bench_stage.sh a0-naive 4,8 --arch naive --detector yolo --weights yolo11n.pt --size 1920x1080
+scripts/bench_stage.sh a2-gil 4,8,16,30 --arch threads --detector yolo --weights yolo11n.pt --size 1920x1080 --batch 16 --workers 1
+scripts/bench_stage.sh a3-nvdec 4,8,16,30 --arch threads --hwaccel cuda --detector yolo --weights yolo11n.pt --size 1920x1080 --batch 16 --workers 1
+scripts/bench_stage.sh a8-direct-trt 4,8,16,30 --arch cuda --size 640x384 --batch 16 --workers 1 --detector trt --weights yolo11n.engine
+scripts/profile_stage.sh a8-direct-trt-30cams 30 --arch cuda --size 640x384 --batch 16 --workers 1 --detector trt --weights yolo11n.engine
+```
+
+a1 uses the a2 command on the code before 522f6a1. a4 to a7 use the a8 command on the code at their commit, with `--weights yolo11n.pt` for a4. Each stage's exact command is in `results/A/<stage>/command.txt`. The engine is built by `scripts/export_trt.py --weights yolo11n.pt --batch 32 --imgsz 384 640` (FP16, dynamic batch 1-32).
+
+**After: 30 1080p streams, every frame**:
+
+| streams | processed | p99 latency | GPU % (dmon) | NVDEC % | CPU |
+|---:|---:|---:|---:|---:|---:|
+| 8 | 200.0 of 200 fps | 21.7 ms | 30.2 | 21.1 | 0.54 cores |
+| 16 | 400.0 of 400 fps | 27.3 ms | 30.8 | 42.9 | 0.84 cores |
+| 30 | 749.8 of 750 fps | 27.4 ms | 36.0 | 67.5 | 1.53 cores |
+
+Compared with the naive pipeline at 8 streams: p99 latency went from 23.1 s to 21.7 ms, and CPU from 2.5 cores to 0.54. At 30 streams the 200 ms timeline shows one TensorRT execution per batch of 16, dense kernel blocks, and camera threads asleep in `poll` between frames:
+
+![Nsight Systems, optimised pipeline at 30 streams: 200 ms](img/nsys-optimised-30cams.png)
+
+What this says:
+
+- **Two layers of bottleneck, and the profile found both.** The posting's symptom (behind at eight streams, GPU idle) was per-frame inference launch overhead. Batching fixed eight streams, and the next wall was the GIL, not the GPU. Every step from there on was about getting Python out of the per-frame path. `nvidia-smi` never read above 45.5% at any stage, because the GPU was never the limit.
+- **Moving frames to the GPU first made things worse** (a3→a4: 16 streams fell from 99.9% to 3.7%). The per-frame conversion moved from FFmpeg's C code into 30 Python threads launching small kernels under one GIL. It paid off only once conversion was batched (a7). The order of fixes matters, and only re-measuring after each one shows it.
+- **Two of the fixes were bugs in this codebase, found by the profiler.** PyAV's `timeout=` callback takes the GIL on every FFmpeg I/O callback: with it on, 16 streams processed 0.7%; with it off, 100% at p99 74 ms (`results/A/ab-nogil-timeout`). The replacement, FFmpeg's own RTSP socket timeout, raises only on its second expiry (10.2 s at a 5 s setting, measured), so it is set to half the read timeout and a test covers a frozen link. Also, NVDEC fails with `ENOTSUP` if torch creates the CUDA context first: FFmpeg needs the primary context with blocking sync, so the flags are set before the detector warms up, also with a test.
+- **The direct TensorRT path gives the same boxes as Ultralytics.** `scripts/compare_trt_paths.py` on real frames matched 2781/2781 boxes (MOT17-04), 1483/1483 (MOT17-09) and 1357/1357 (MOT17-02) at IoU > 0.9, the worst IoU 0.976. It uses Ultralytics' predict NMS threshold (0.5); the first version used 0.7 and found extra boxes.
+- **What limits it now:** at 30 main streams NVDEC is at 67.5%, the GPU is 30.7% busy, and the worker thread uses 49% of a core. More than 30 streams was not measured in this ladder. Detecting on 640x360 substreams instead of 1080p main streams (section 2) is the next lever, and was not part of this ladder.
+
+Caveats: the a5 profile run was cut short when its tmux session was restarted, so a5 has sweep numbers but no profile; a6 profiles the same structure. "GPU busy" is the union of kernel and copy time over the span from the first to the last GPU activity in the 20 s capture (`scripts/analyze_profile.py`). In a1's 16-stream capture that span was only 4.5 s, because the run had collapsed and the GPU went quiet; its py-spy and pidstat data cover the full 15 s. `a1-batch16-16cams` and `a1-batch8` are the earlier profiles, taken before the warm-up fix.
+
 ## Next
 
 1. GPU box: run the DeepStream stack ([deepstream.md](deepstream.md)) with `--policy all` and `--policy activity` on the rendered footage and on cameras through the relay; record detector batch occupancy, GPU and NVDEC utilisation; then the 72-hour soak with `--external-metrics`.
