@@ -32,6 +32,22 @@ log = logging.getLogger("turnstile.gpu")
 _YUV2RGB_709 = torch.tensor([[1.1644, 0.0, 1.7927], [1.1644, -0.2132, -0.5329], [1.1644, 2.1124, 0.0]])
 
 
+_matrix_on: dict[torch.device, torch.Tensor] = {}
+
+
+def _yuv2rgb_on(device: torch.device) -> torch.Tensor:
+    """The colour matrix, copied to each device once.
+
+    `.to(device)` per frame is a pageable host-to-device copy, which blocks the calling thread until
+    the stream drains: profiled at 30 streams, one such sync per frame behind the detector's queued
+    work made each reader's colour conversion take 33-60 ms.
+    """
+    m = _matrix_on.get(device)
+    if m is None:
+        m = _matrix_on[device] = _YUV2RGB_709.to(device)
+    return m
+
+
 def nv12_to_rgb(y: torch.Tensor, uv: torch.Tensor, out_hw: tuple[int, int]) -> torch.Tensor:
     """y: (H, W) uint8, uv: (H/2, W) uint8 interleaved -> (3, h, w) float in [0, 1], on y.device."""
     h, w = out_hw
@@ -41,7 +57,7 @@ def nv12_to_rgb(y: torch.Tensor, uv: torch.Tensor, out_hw: tuple[int, int]) -> t
     yr = F.interpolate(yf, size=(h, w), mode="bilinear", align_corners=False)[0, 0]
     uvr = F.interpolate(uvf, size=(h, w), mode="bilinear", align_corners=False)[0]
     yuv = torch.stack([yr - 16.0, uvr[0] - 128.0, uvr[1] - 128.0])  # 3,h,w
-    m = _YUV2RGB_709.to(yuv.device)
+    m = _yuv2rgb_on(yuv.device)
     rgb = torch.einsum("ij,jhw->ihw", m, yuv) / 255.0
     return rgb.clamp_(0.0, 1.0)
 
