@@ -55,7 +55,7 @@ strict_equality = true
 files = ["turnstile", "deepstream/app/logic.py"]
 
 [[tool.mypy.overrides]]
-module = ["av.*", "motmetrics.*", "pyds", "gi.*", "ultralytics.*", "torch.*", "scipy.*", "prometheus_client.*", "paho.*", "pynvml"]
+module = ["av.*", "motmetrics.*", "pyds", "gi.*", "ultralytics.*", "torch.*", "scipy.*", "prometheus_client.*", "paho.*", "pynvml", "tensorrt", "torchvision.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
@@ -192,6 +193,71 @@ class GpuQueue:
         return self.q.qsize()
 
 
+class TrtEngine:
+    """A YOLO detect engine run directly: `execute_async_v3` on the caller's current CUDA stream.
+
+    Ultralytics runs a dynamic-shape engine with the synchronous `execute_v2`, outside any stream we
+    choose, then builds a Results object and runs NMS per image in Python. At 30 streams that per-image
+    work was the worker thread's main cost (profiled: NMS 21% of its samples).
+    """
+
+    def __init__(self, path: str):
+        import tensorrt as trt
+
+        data = Path(path).read_bytes()
+        # Ultralytics prefixes the engine with its metadata: a 4-byte little-endian length, then JSON
+        n = int.from_bytes(data[:4], "little")
+        if 0 < n < len(data) and data[4:5] == b"{":
+            data = data[4 + n :]
+        self.engine = trt.Runtime(trt.Logger(trt.Logger.WARNING)).deserialize_cuda_engine(data)
+        if self.engine is None:
+            raise RuntimeError(f"could not load the TensorRT engine {path}")
+        self.context = self.engine.create_execution_context()
+        names = [self.engine.get_tensor_name(i) for i in range(self.engine.num_io_tensors)]
+        ins = [n for n in names if self.engine.get_tensor_mode(n) == trt.TensorIOMode.INPUT]
+        outs = [n for n in names if n not in ins]
+        if len(ins) != 1 or len(outs) != 1:
+            raise ValueError(f"expected one input and one output, got {ins} -> {outs}")
+        self.inp, self.out = ins[0], outs[0]
+        dtypes = {trt.float32: torch.float32, trt.float16: torch.float16}
+        self.in_dtype = dtypes[self.engine.get_tensor_dtype(self.inp)]
+        self.out_dtype = dtypes[self.engine.get_tensor_dtype(self.out)]
+
+    def __call__(self, batch: torch.Tensor) -> torch.Tensor:
+        """(B, 3, h, w) in [0, 1] on the GPU -> raw detect output (B, 4 + classes, anchors)."""
+        batch = batch.to(self.in_dtype).contiguous()
+        if not self.context.set_input_shape(self.inp, tuple(batch.shape)):
+            raise ValueError(f"batch {tuple(batch.shape)} is outside the engine's optimisation profile")
+        out = torch.empty(tuple(self.context.get_tensor_shape(self.out)), dtype=self.out_dtype, device=batch.device)
+        self.context.set_tensor_address(self.inp, batch.data_ptr())
+        self.context.set_tensor_address(self.out, out.data_ptr())
+        if not self.context.execute_async_v3(torch.cuda.current_stream().cuda_stream):
+            raise RuntimeError("TensorRT inference failed")
+        return out
+
+
+def person_boxes(pred: torch.Tensor, conf: float = 0.25, iou: float = 0.5) -> list[torch.Tensor]:
+    """YOLO detect output (B, 4 + classes, anchors) -> per image an (n, 4) xyxy tensor of people.
+
+    Ultralytics' rule for classes=[0]: a box is kept when its best class is person and that score
+    passes `conf`, then NMS at `iou` (0.5 is Ultralytics' predict default since 8.4, PREDICT_IOU).
+    Here it is one batched NMS for the whole batch, and the only host sync is the per-image count.
+    """
+    import torchvision
+
+    pred = pred.float()
+    scores = pred[:, 4:, :]
+    person = scores[:, 0, :]
+    keep = (scores.argmax(1) == 0) & (person > conf)
+    b, a = keep.nonzero(as_tuple=True)
+    xywh = pred[b, :4, a]  # (K, 4)
+    xyxy = torch.cat([xywh[:, :2] - xywh[:, 2:] / 2, xywh[:, :2] + xywh[:, 2:] / 2], dim=1)
+    k = torchvision.ops.batched_nms(xyxy, person[b, a], b, iou)
+    b, xyxy = b[k], xyxy[k]
+    counts = torch.bincount(b, minlength=pred.shape[0]).tolist()
+    return list(torch.split(xyxy[torch.argsort(b, stable=True)], counts))
+
+
 class TrtDetector:
     """TensorRT engine through Ultralytics; takes a list of frames on the GPU: (y, uv) NV12 planes or RGB tensors.
 
@@ -204,9 +270,12 @@ class TrtDetector:
     """
 
     def __init__(self, engine: str, imgsz: tuple[int, int] = (384, 640)):
-        from ultralytics import YOLO
+        # an .engine runs directly (TrtEngine); .pt weights go through Ultralytics, for comparison
+        self.trt = TrtEngine(engine) if engine.endswith(".engine") else None
+        if self.trt is None:
+            from ultralytics import YOLO
 
-        self.model = YOLO(engine, task="detect")
+            self.model = YOLO(engine, task="detect")
         self.imgsz = imgsz
         self.lock = threading.Lock()
         self.stream = torch.cuda.Stream()  # non-blocking: never waits on the default stream's decode work
@@ -218,6 +287,8 @@ class TrtDetector:
                 for t in f if isinstance(f, tuple) else (f,):
                     t.record_stream(self.stream)
             batch = batch_from_frames(images, self.imgsz)  # B,3,h,w on GPU, in [0, 1]
+            if self.trt is not None:
+                return person_boxes(self.trt(batch))
             # no half=: the engine's precision is fixed at build time (FP16 via ModelOpt), its input stays FP32
             results = self.model.predict(batch, classes=[0], imgsz=self.imgsz, verbose=False)
             return result_boxes(results)
