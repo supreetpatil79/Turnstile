@@ -30,7 +30,13 @@ from prometheus_client import start_http_server  # noqa: E402
 from prometheus_client.core import REGISTRY, CounterMetricFamily, GaugeMetricFamily  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from deepstream.app.logic import FloorProjector, SourceState, TrackHub, process_threads  # noqa: E402
+from deepstream.app.logic import (  # noqa: E402
+    FloorProjector,
+    SourceState,
+    TrackHub,
+    compressed_origin,
+    process_threads,
+)
 from turnstile.site import analytics_config, load_site  # noqa: E402
 
 log = logging.getLogger("floorsense")
@@ -108,12 +114,13 @@ def decoded_probe(pad, info, state: SourceState):
     return Gst.PadProbeReturn.OK if state.on_decoded(buf.pts) else Gst.PadProbeReturn.DROP
 
 
-def on_deep_element(_bin, _sub, element, state: SourceState):
+def on_deep_element(_bin, sub, element, ctx: tuple[SourceState, bool]):
+    state, is_rtsp = ctx
     factory = element.get_factory().get_name() if element.get_factory() else ""
-    if factory in ("h264parse", "h265parse"):
-        element.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, compressed_probe("parser"), state)
-    elif factory in ("rtph264depay", "rtph265depay"):
-        element.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, compressed_probe("depay"), state)
+    parent = sub.get_factory().get_name() if sub is not None and sub.get_factory() else ""
+    origin = compressed_origin(factory, parent, is_rtsp)
+    if origin is not None:
+        element.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, compressed_probe(origin), state)
     elif factory.startswith("nvv4l2decoder"):
         element.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, decoded_probe, state)
 
@@ -199,7 +206,7 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
         else:
             src.set_property("file-loop", True)
         src.connect("pad-added", on_pad_added, mux, i)
-        src.connect("deep-element-added", on_deep_element, states[i])
+        src.connect("deep-element-added", on_deep_element, (states[i], cam["url"].startswith("rtsp://")))
         pipeline.add(src)
 
     pgie = make("nvinfer", "detector")

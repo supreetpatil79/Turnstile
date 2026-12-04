@@ -40,6 +40,27 @@ def process_threads(status: Path = Path("/proc/self/status")) -> int:
     return threading.active_count()
 
 
+PARSERS = ("h264parse", "h265parse")
+DEPAYLOADERS = ("rtph264depay", "rtph265depay")
+
+
+def compressed_origin(factory: str, parent_factory: str, is_rtsp: bool) -> str | None:
+    """Which element inside nvurisrcbin should report compressed frames ("parser", "depay" or None).
+
+    For RTSP, nvurisrcbin (DeepStream 7.1) builds rtph264depay -> h264parse -> tee -> decodebin, and the
+    decodebin adds a second h264parse of its own. Counting both doubles every frame, and because the second
+    one runs behind a queue its PTS interleave with the first's, which the gap check reads as lost frames.
+    So for RTSP only the parser outside the decodebin counts; file sources have only the decodebin's.
+    """
+    if factory in PARSERS:
+        if is_rtsp and parent_factory == "decodebin":
+            return None
+        return "parser"
+    if factory in DEPAYLOADERS:
+        return "depay"
+    return None
+
+
 @dataclass
 class SourceState:
     """Frames are seen twice: compressed (after the parser) and decoded (after NVDEC).
@@ -71,6 +92,9 @@ class SourceState:
         with self.lock:
             # the parser is the reference point; a depayloader only counts until a parser shows up
             if self._origin == "parser" and origin != "parser":
+                return
+            if origin == "parser" and self._origin == "depay" and pts_ns == self._last_pts:
+                self._origin = "parser"  # the parser just took over: this frame was counted at the depayloader
                 return
             self._origin = origin if self._origin != "parser" else self._origin
             self.counts["received"] += 1

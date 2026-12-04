@@ -1,6 +1,6 @@
 import numpy as np
 
-from deepstream.app.logic import NS, FloorProjector, SourceState, TrackHub, process_threads
+from deepstream.app.logic import NS, FloorProjector, SourceState, TrackHub, compressed_origin, process_threads
 from turnstile.sched.activity import ActivityDetector, CameraScheduler, calibrate_empty
 from turnstile.site import analytics_config, clip_polygon, export_site
 from turnstile.world.layout import mall_atrium
@@ -169,6 +169,25 @@ def test_process_threads_reads_os_threads(tmp_path):
     status.write_text("Name:\tpython3\nThreads:\t57\nVmRSS:\t1000 kB\n")
     assert process_threads(status) == 57
     assert process_threads(tmp_path / "missing") >= 1  # no /proc (macOS): Python's own threads
+
+
+def test_rtsp_frames_are_counted_at_one_parser_only():
+    # nvurisrcbin's RTSP branch: depay -> parser -> tee -> decodebin, which adds a second h264parse
+    assert compressed_origin("rtph264depay", "nvurisrcbin", is_rtsp=True) == "depay"
+    assert compressed_origin("h264parse", "nvurisrcbin", is_rtsp=True) == "parser"
+    assert compressed_origin("h264parse", "decodebin", is_rtsp=True) is None
+    # a file source has only the decodebin's parser
+    assert compressed_origin("h264parse", "decodebin", is_rtsp=False) == "parser"
+    assert compressed_origin("queue", "nvurisrcbin", is_rtsp=True) is None
+
+
+def test_one_parser_gives_one_count_per_frame_and_no_false_losses():
+    s = SourceState("cam01", 25, "all", stride=5)
+    for k in range(50):
+        s.on_compressed(k * NS // 25, 1000, k % 25 == 0, "depay")
+        s.on_compressed(k * NS // 25, 1000, k % 25 == 0, "parser")
+    assert s.counts["received"] == 50
+    assert s.counts["lost_upstream"] == 0
 
 
 def test_clip_polygon():
