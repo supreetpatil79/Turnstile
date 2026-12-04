@@ -30,7 +30,7 @@ from prometheus_client import start_http_server  # noqa: E402
 from prometheus_client.core import REGISTRY, CounterMetricFamily, GaugeMetricFamily  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from deepstream.app.logic import FloorProjector, SourceState, TrackHub  # noqa: E402
+from deepstream.app.logic import FloorProjector, SourceState, TrackHub, process_threads  # noqa: E402
 from turnstile.site import analytics_config, load_site  # noqa: E402
 
 log = logging.getLogger("floorsense")
@@ -72,6 +72,9 @@ class Metrics:
             reconnects.add_metric([s.cam], s.counts.get("reconnects", 0))
             active.add_metric([s.cam], 1.0 if s.active else 0.0)
         yield from (frames, rec, reconnects, active)
+        threads = GaugeMetricFamily("process_threads", "OS threads in the pipeline process.")
+        threads.add_metric([], process_threads())
+        yield threads
         lat = sorted(self.latency_ms[-2000:])
         p99 = GaugeMetricFamily("turnstile_latency_p99_ms", "Mux-to-analytics latency, p99.")
         p99.add_metric([], lat[int(0.99 * (len(lat) - 1))] if lat else 0.0)

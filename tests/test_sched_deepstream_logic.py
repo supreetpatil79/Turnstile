@@ -1,6 +1,6 @@
 import numpy as np
 
-from deepstream.app.logic import NS, FloorProjector, SourceState, TrackHub
+from deepstream.app.logic import NS, FloorProjector, SourceState, TrackHub, process_threads
 from turnstile.sched.activity import ActivityDetector, CameraScheduler, calibrate_empty
 from turnstile.site import analytics_config, clip_polygon, export_site
 from turnstile.world.layout import mall_atrium
@@ -149,6 +149,13 @@ def test_analytics_config_has_door_lines_and_queue():
     assert "[line-crossing-stream-0]" in cfg
     assert "line-crossing-north=" in cfg
     assert "[roi-filtering-stream-3]" in cfg
+
+
+def test_process_threads_reads_os_threads(tmp_path):
+    status = tmp_path / "status"
+    status.write_text("Name:\tpython3\nThreads:\t57\nVmRSS:\t1000 kB\n")
+    assert process_threads(status) == 57
+    assert process_threads(tmp_path / "missing") >= 1  # no /proc (macOS): Python's own threads
 
 
 def test_clip_polygon():

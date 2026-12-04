@@ -25,6 +25,21 @@ from turnstile.world.layout import Door
 NS = 1_000_000_000
 
 
+def process_threads(status: Path = Path("/proc/self/status")) -> int:
+    """OS threads in this process, GStreamer's included (threading.active_count() sees only Python's).
+
+    prometheus_client's process collector exports memory and file handles but not threads, and the
+    soak's leak check needs all three.
+    """
+    try:
+        for line in status.read_text().splitlines():
+            if line.startswith("Threads:"):
+                return int(line.split()[1])
+    except OSError:
+        pass
+    return threading.active_count()
+
+
 @dataclass
 class SourceState:
     """Frames are seen twice: compressed (after the parser) and decoded (after NVDEC).
