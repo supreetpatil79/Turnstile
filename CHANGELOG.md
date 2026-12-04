@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Results on an RTX 4070 (docs/findings.md section 8): the fix ladder from a naive pipeline to 30 streams, re-run from each stage's own commit (`scripts/ladder.sh`); decode and TensorRT benches (`scripts/bench_4070.sh`); DeepStream on 30 camera substreams.
+- `scripts/clock_check.py`: refuses to measure on a WSL2 guest clock that runs off the host's rate.
+- DeepStream app: `--play-once`, `--realtime`, `--box-log` and `--det-log` for scoring file runs; RTSP reconnects counted; a camera held awake while its tracker holds someone.
+- Fixed in the DeepStream app: engine rebuilt on every start, segfault on the first RTSP reconnect, libproxy abort with 30 cameras, every RTSP frame counted twice, a 2 s RTSP watchdog.
+- MOT17 accuracy of the DeepStream pipeline with TrackEval (`scripts/mot17_prepare.py`, `mot17_run.sh`, `mot_score.py`).
+- Fixed in the GPU path: PyAV's read timeout held the GIL on every socket read; NVDEC failed when torch created the CUDA context first.
+
 ## 0.3.0
 
 - Engineering baseline: ruff, mypy, pytest markers and coverage, CI with unit and integration jobs, pre-commit, Makefile, ADRs.

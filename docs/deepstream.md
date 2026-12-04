@@ -5,10 +5,11 @@ Needs Linux (Ubuntu 22.04/24.04), an NVIDIA GPU with driver >= 550, Docker and t
 ## 1. Model
 
 ```bash
-deepstream/export_model.sh          # writes models/yolo11n.onnx and models/labels.txt
+deepstream/export_model.sh                               # writes models/yolo11n.onnx and models/labels.txt
+PYTHON=.venv/bin/python deepstream/export_model.sh       # reuse an env that has ultralytics and onnx
 ```
 
-nvinfer builds the TensorRT engine from the ONNX on first start (a few minutes) and caches it in `models/`.
+nvinfer builds the TensorRT engine from the ONNX on first start and caches it as `models/model_b30_gpu0_fp16.engine` (138 s on the RTX 4070). The image runs from `/models` because DeepStream-Yolo's builder writes the engine to the working directory; from anywhere else it is rebuilt on every start, and a 2-minute start trips nvurisrcbin's RTSP watchdog. The engine is built for batch 30; rebuild (delete the file) to change that.
 
 ## 2. Footage and site file
 
@@ -37,7 +38,16 @@ docker compose -f deploy/docker-compose.yml up -d --build
 - Pipeline metrics: `http://<box>:9108/metrics`
 - Reports: MQTT topic `floorsense/<site>/reports`, and `/data/reports.jsonl` in the pipeline volume
 
-Compare the standard pipeline with compute-follows-people by restarting with `--policy all` and `--policy activity` and reading the "Detector frames/s per camera" and GPU panels.
+Compare the standard pipeline with compute-follows-people by restarting with `--policy all` and `--policy activity` and reading the "Detector frames/s per camera" and GPU panels. `POLICY`, `STRIDE` (detector on every Nth frame of an active camera, default 5) and `REPORT_S` are read from the environment by compose.
+
+Measured runs, from outside the container (ledger deltas after a warm-up, p99, `nvidia-smi dmon`, CPU from `/proc`, the VM clock ratio):
+
+```bash
+scripts/ds_run.sh NAME all 1 300 60          # restart with POLICY=all STRIDE=1, measure 300 s after 60 s
+scripts/ds_profile.sh NAME 30                # pidstat -t and py-spy on the running pipeline
+```
+
+`--policy activity` needs each camera's empty-scene P-frame size (`empty_bytes` in the site file, learned while the building is closed). Without it the scheduler fails open and runs every camera like `--policy all`.
 
 ## 4. Soak it
 
@@ -49,6 +59,28 @@ turnstile soak --cams 9 --hours 72 --stream sub --external-metrics http://localh
 
 The soak report attributes every lost frame to a scheduled fault or calls it unexplained, and records memory, threads and file handles from the pipeline's own process metrics.
 
-## Not yet verified
+## 5. Score it against ground truth
 
-Written against DeepStream 7.1 and pyds 1.2.0 and unit-tested off-GPU (`deepstream/app/logic.py`); the GStreamer layer itself has not run yet. Things to check first on the box: that `nvurisrcbin` exposes its parser and decoder through `deep-element-added`, the pyds wheel URL for the installed DeepStream version, and the DCGM exporter tag.
+File sources normally loop like cameras. `--play-once` plays each file once and exits at the end, with a final report for the partial window; `--realtime` paces files at their frame rate instead of flat out. `--box-log` writes the tracker's boxes and ids per processed frame, `--det-log` the detector's own boxes before the tracker, both numbered from the PTS so they line up with the source's frame numbers.
+
+MOT17 train (hand-labelled people, CC BY-NC-SA 3.0, kept out of the repository):
+
+```bash
+python scripts/mot17_prepare.py --mot ~/datasets/mot17det/train     # media/mot17/*.mp4, results/mot17/sites/
+scripts/mot17_run.sh NAME all 1                                      # one container run per sequence
+python scripts/mot_score.py --run results/mot17/NAME --mot ~/datasets/mot17det/train
+```
+
+`mot_score.py` uses TrackEval (MOT17 preprocessing: distractors, static people and reflections are not counted against the detector), and reports detection recall and precision, MOTA, IDF1 and HOTA, over all frames and over the frames the detector ran on.
+
+## Verified
+
+On an RTX 4070 (driver 621.40) under WSL2, DeepStream 7.1 (`nvcr.io/nvidia/deepstream:7.1-triton-multiarch`), pyds 1.2.0: 30 RTSP substreams through the fault relay, YOLO11n FP16 through DeepStream-Yolo, NvDCF, nvdsanalytics, Prometheus and Grafana, the DCGM exporter (which works under WSL2), and MQTT reports (`docker exec floorsense-mqtt-1 mosquitto_sub -h localhost -t 'floorsense/#' -v -C 1 -W 100` received one on `floorsense/synthetic-atrium/reports`). Fixed on the way, each with its commit:
+
+- the engine was rebuilt on every start (working directory; 8509bba),
+- the first RTSP reconnect segfaulted the process (`source-id` left at -1; 361ad17),
+- 30 cameras connecting at once aborted the process inside libproxy (`GIO_USE_PROXY_RESOLVER=dummy` in the image; 9a50456),
+- every RTSP frame was counted twice, with false losses, because nvurisrcbin has two `h264parse` elements for RTSP (bb266e6),
+- one camera of 30 reconnected forever with a 2 s RTSP watchdog (now 10 s; 241cb3c),
+- reconnects were invisible, and the outage after one was charged as lost frames (nvurisrcbin's bus warning is now counted; b6ef82d),
+- `--policy activity` let a camera sleep while someone stood still in it (the tracker now holds it awake; 5e7dae5).
