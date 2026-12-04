@@ -20,6 +20,8 @@ COPY pyproject.toml ./
 COPY turnstile ./turnstile
 RUN pip3 install --no-cache-dir ".[deepstream]"
 COPY deepstream ./deepstream
+# nvinfer (via DeepStream-Yolo) writes the built engine to the working directory: keep it on the models volume
+WORKDIR /models
 
 EXPOSE 9108
 HEALTHCHECK --interval=30s --timeout=5s --start-period=600s CMD curl -fs localhost:9108/metrics >/dev/null || exit 1

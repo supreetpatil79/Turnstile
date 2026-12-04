@@ -5,7 +5,9 @@ gpu-id=0
 net-scale-factor=0.0039215697906911373
 model-color-format=0
 onnx-file=/models/yolo11n.onnx
-model-engine-file=/models/yolo11n_b30_fp16.engine
+# DeepStream-Yolo's engine builder saves model_b<batch>_gpu<id>_<precision>.engine in the working
+# directory, which the image sets to /models so the engine survives restarts
+model-engine-file=/models/model_b30_gpu0_fp16.engine
 labelfile-path=/models/labels.txt
 # batch size is set by the app to the camera count; the engine is built for the max
 batch-size=30
