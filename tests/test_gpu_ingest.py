@@ -64,3 +64,24 @@ def test_plane_to_tensor_exports_without_a_stream():
     assert torch.equal(t, plane.data)
     t[0, 0] = 99  # zero-copy: same memory
     assert plane.data[0, 0] == 99
+
+
+def test_batch_conversion_matches_per_frame_and_keeps_order():
+    """Readers hand over NV12 planes; the worker converts a mixed-resolution batch in groups."""
+    from turnstile.gpu.cuda_ingest import batch_from_frames
+
+    small = [_nv12(16 + 40 * i, 128, 128) for i in range(3)]
+    big_y = torch.full((2 * H, 2 * W), 200, dtype=torch.uint8)
+    big_uv = torch.full((H, 2 * W), 128, dtype=torch.uint8)
+    frames = [small[0], (big_y, big_uv), small[1], small[2]]
+    out = batch_from_frames(frames, (H // 2, W // 2))
+    assert out.shape == (4, 3, H // 2, W // 2)
+    for k, (y, uv) in enumerate(frames):
+        assert torch.allclose(out[k], nv12_to_rgb(y, uv, (H // 2, W // 2)), atol=1e-5)
+
+
+def test_batch_from_rgb_tensors_just_stacks():
+    from turnstile.gpu.cuda_ingest import batch_from_frames
+
+    rgb = [torch.rand(3, 8, 8) for _ in range(2)]
+    assert torch.equal(batch_from_frames(rgb, (8, 8)), torch.stack(rgb))

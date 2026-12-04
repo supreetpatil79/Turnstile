@@ -48,18 +48,47 @@ def _yuv2rgb_on(device: torch.device) -> torch.Tensor:
     return m
 
 
+def nv12_to_rgb_batch(y: torch.Tensor, uv: torch.Tensor, out_hw: tuple[int, int]) -> torch.Tensor:
+    """y: (B, H, W) uint8, uv: (B, H/2, W) interleaved or (B, H/2, W/2, 2) -> (B, 3, h, w) float in [0, 1].
+
+    One set of kernels for the whole batch: a dozen launches per batch instead of per frame.
+    """
+    h, w = out_hw
+    b = y.shape[0]
+    yf = y.float().unsqueeze(1)  # B,1,H,W
+    uvf = uv.reshape(b, uv.shape[1], -1, 2).permute(0, 3, 1, 2).float()  # B,2,H/2,W/2
+    # resize luma and chroma straight to the detector size: never build a full-res RGB frame
+    yr = F.interpolate(yf, size=(h, w), mode="bilinear", align_corners=False)[:, 0]
+    uvr = F.interpolate(uvf, size=(h, w), mode="bilinear", align_corners=False)
+    yuv = torch.stack([yr - 16.0, uvr[:, 0] - 128.0, uvr[:, 1] - 128.0], dim=1)  # B,3,h,w
+    m = _yuv2rgb_on(yuv.device)
+    rgb = torch.einsum("ij,bjhw->bihw", m, yuv) / 255.0
+    return rgb.clamp_(0.0, 1.0)
+
+
 def nv12_to_rgb(y: torch.Tensor, uv: torch.Tensor, out_hw: tuple[int, int]) -> torch.Tensor:
     """y: (H, W) uint8, uv: (H/2, W) uint8 interleaved -> (3, h, w) float in [0, 1], on y.device."""
-    h, w = out_hw
-    yf = y.float().unsqueeze(0).unsqueeze(0)  # 1,1,H,W
-    uvf = uv.view(uv.shape[0], -1, 2).permute(2, 0, 1).float().unsqueeze(0)  # 1,2,H/2,W/2
-    # resize luma and chroma straight to the detector size: never build a full-res RGB frame
-    yr = F.interpolate(yf, size=(h, w), mode="bilinear", align_corners=False)[0, 0]
-    uvr = F.interpolate(uvf, size=(h, w), mode="bilinear", align_corners=False)[0]
-    yuv = torch.stack([yr - 16.0, uvr[0] - 128.0, uvr[1] - 128.0])  # 3,h,w
-    m = _yuv2rgb_on(yuv.device)
-    rgb = torch.einsum("ij,jhw->ihw", m, yuv) / 255.0
-    return rgb.clamp_(0.0, 1.0)
+    return nv12_to_rgb_batch(y.unsqueeze(0), uv.unsqueeze(0), out_hw)[0]
+
+
+def batch_from_frames(frames: list, out_hw: tuple[int, int]) -> torch.Tensor:
+    """Frames as (y, uv) NV12 planes, or already (3, h, w) RGB -> one (B, 3, h, w) batch, order kept.
+
+    Planes are grouped by resolution, so cameras of different sizes still convert in a few launches.
+    """
+    if not isinstance(frames[0], tuple):
+        return torch.stack(frames)
+    out: list[torch.Tensor | None] = [None] * len(frames)
+    groups: dict[tuple, list[int]] = {}
+    for i, (y, uv) in enumerate(frames):
+        groups.setdefault((tuple(y.shape), tuple(uv.shape)), []).append(i)
+    for idx in groups.values():
+        rgb = nv12_to_rgb_batch(
+            torch.stack([frames[i][0] for i in idx]), torch.stack([frames[i][1] for i in idx]), out_hw
+        )
+        for k, i in enumerate(idx):
+            out[i] = rgb[k]
+    return torch.stack(out)  # type: ignore[arg-type]
 
 
 def plane_to_tensor(plane) -> torch.Tensor:
@@ -116,7 +145,13 @@ def on_decode_stream():
 
 
 class CudaReader(CameraReader):
-    """CameraReader whose frames stay on the GPU. The sink receives a (3, h, w) CUDA tensor."""
+    """CameraReader whose frames stay on the GPU. The sink receives the NV12 planes as CUDA tensors.
+
+    The reader only copies the planes off the decoder's surface (two small device copies) and moves on:
+    colour conversion and resize happen once per batch in the worker. Converting per frame here meant
+    thirty threads each running a dozen PyTorch ops per frame under the GIL, with a host sync behind
+    the detector's queued work on every one (profiled: 33-60 ms per frame at 16-30 streams).
+    """
 
     def _open(self):
         import av
@@ -128,14 +163,14 @@ class CudaReader(CameraReader):
             hwaccel=HWAccel(device_type="cuda", allow_software_fallback=False, is_hw_owned=True),
         )
 
-    def _convert(self, frame) -> torch.Tensor:
-        w, h = self.opts.size
+    def _convert(self, frame) -> tuple[torch.Tensor, torch.Tensor]:
         with on_decode_stream():
-            return nv12_to_rgb(plane_to_tensor(frame.planes[0]), plane_to_tensor(frame.planes[1]), (h, w))
+            # copies, so the decoder gets its surface back as soon as this frame is dropped
+            return plane_to_tensor(frame.planes[0]).clone(), plane_to_tensor(frame.planes[1]).clone()
 
 
 class GpuQueue:
-    """Bounded queue of GPU tensors; workers stack a batch with one torch.stack (no host copies)."""
+    """Bounded queue of frames on the GPU (NV12 planes); the worker converts each batch (no host copies)."""
 
     def __init__(self, ledger: Ledger, maxsize: int = 256):
         self.q: queue.Queue = queue.Queue(maxsize=maxsize)
@@ -158,7 +193,11 @@ class GpuQueue:
 
 
 class TrtDetector:
-    """TensorRT engine through Ultralytics; takes a list of (3, h, w) CUDA tensors.
+    """TensorRT engine through Ultralytics; takes a list of frames on the GPU: (y, uv) NV12 planes or RGB tensors.
+
+    Everything runs on the detector's own CUDA stream. The readers' plane copies are on the legacy
+    default stream, and FFmpeg syncs that stream on every decoded frame; with conversion and inference
+    there too, each camera's decode waited for whole inference batches.
 
     Build the engine on the target GPU (engines are not portable between GPUs):
         python scripts/export_trt.py --weights yolo11n.pt --batch 32 --imgsz 384 640
@@ -170,13 +209,18 @@ class TrtDetector:
         self.model = YOLO(engine, task="detect")
         self.imgsz = imgsz
         self.lock = threading.Lock()
+        self.stream = torch.cuda.Stream()  # non-blocking: never waits on the default stream's decode work
 
     def __call__(self, images):
-        batch = torch.stack(images)  # B,3,h,w on GPU, already in [0, 1]
-        with self.lock:
+        with self.lock, torch.cuda.stream(self.stream):
+            self.stream.wait_stream(torch.cuda.default_stream())  # the readers' plane copies (GPU-side wait)
+            for f in images:  # tell the allocator these planes are still read on this stream
+                for t in f if isinstance(f, tuple) else (f,):
+                    t.record_stream(self.stream)
+            batch = batch_from_frames(images, self.imgsz)  # B,3,h,w on GPU, in [0, 1]
             # no half=: the engine's precision is fixed at build time (FP16 via ModelOpt), its input stays FP32
             results = self.model.predict(batch, classes=[0], imgsz=self.imgsz, verbose=False)
-        return result_boxes(results)
+            return result_boxes(results)
 
 
 def start_cuda_readers(
