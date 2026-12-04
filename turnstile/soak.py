@@ -48,6 +48,7 @@ _PROM_LINE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+(\S+)")
 _PROM_LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 TAIL_S = 15.0  # losses up to this long after a fault ends are still charged to it (reconnect, catch-up)
 LOSS_KEYS = ("lost_upstream", "dropped_queue", "dropped_stale")
+COUNT_KEYS = ("received", "processed", "skipped", *LOSS_KEYS, "reconnects")
 
 
 def make_schedule(
@@ -155,6 +156,7 @@ class ExternalPipeline:
             out[cam] = row
         rss = extra.get("process_resident_memory_bytes")
         return {
+            "start_time": extra.get("process_start_time_seconds"),  # changes when the pipeline restarts
             "cams": out,
             "p99_ms": extra.get("turnstile_latency_p99_ms"),
             "rss_mb": round(rss / 2**20, 1) if rss else extra.get("turnstile_rss_megabytes"),
@@ -207,9 +209,12 @@ def soak(
         pipeline_desc = config_dict(cfg)
         procs = [psutil.Process()] + ([psutil.Process(p.pid) for p in pipe.pool.procs] if pipe.pool else [])
 
+        started = psutil.Process().create_time()
+
         def sample() -> dict:
             snap = pipe.ledger.snapshot()
             return {
+                "start_time": started,
                 "cams": {
                     c: {k: r[k] for k in ("received", "processed", "skipped", *LOSS_KEYS, "reconnects", "lag_s")}
                     for c, r in snap["cams"].items()
@@ -284,11 +289,69 @@ def _faults_by_cam(schedule: list[dict], cams: list[str]) -> dict[str, list[tupl
     return out
 
 
+def _restarted(prev: dict, cur: dict) -> bool:
+    a, b = prev.get("start_time"), cur.get("start_time")
+    if a is not None and b is not None:
+        return b != a
+    # no process start time exported: a cumulative counter going backwards means a new process
+    return any(
+        cur["cams"][cam].get(k, 0) < c.get(k, 0)
+        for cam, c in prev["cams"].items()
+        if cam in cur["cams"]
+        for k in COUNT_KEYS
+    )
+
+
+def stitch_restarts(rows: list[dict], fps: float) -> tuple[list[dict], list[dict]]:
+    """Make counters cumulative across pipeline restarts, and account for the restart gaps.
+
+    A restarted pipeline (the DeepStream container after its watchdog fires) starts its counters
+    from zero. Without stitching, the interval across the restart has negative deltas and is skipped,
+    and the totals cover only the last process. Each restart's gap is charged as
+    expected frames over the gap minus what the new process has seen since. That is an upper bound:
+    frames the old process handled after its last snapshot are not visible.
+    """
+    offsets: dict[str, dict[str, int]] = {}
+    out: list[dict] = []
+    restarts: list[dict] = []
+    prev: dict | None = None
+    for r in rows:
+        if prev is not None and _restarted(prev, r):
+            gap = r["t"] - prev["t"]
+            lost = {}
+            for cam, c in prev["cams"].items():
+                off = offsets.setdefault(cam, dict.fromkeys(COUNT_KEYS, 0))
+                for k in COUNT_KEYS:
+                    off[k] += c.get(k, 0)
+                now = r["cams"].get(cam, {})
+                lost[cam] = max(0, round(gap * fps) - now.get("received", 0) - now.get("lost_upstream", 0))
+            restarts.append(
+                {
+                    "t": r["t"],
+                    "last_sample_before_t": prev["t"],
+                    "gap_s": round(gap, 1),
+                    "lost_frames_upper": sum(lost.values()),
+                    "lost_by_cam": {c: n for c, n in lost.items() if n},
+                }
+            )
+        cams = {}
+        for cam, c in r["cams"].items():
+            off = offsets.get(cam, {})
+            cams[cam] = {**c, **{k: c.get(k, 0) + off.get(k, 0) for k in COUNT_KEYS}}
+        out.append({**r, "cams": cams})
+        prev = r
+    return out, restarts
+
+
 def summarize(out_dir: Path, fps: float = 25.0) -> dict:
     schedule = json.loads((out_dir / "schedule.json").read_text())
     rows = [json.loads(line) for line in (out_dir / "snapshots.jsonl").read_text().splitlines() if line.strip()]
     if len(rows) < 2:
         return {"error": "not enough snapshots"}
+    rows, restarts = stitch_restarts(rows, fps)
+    events_path = out_dir / "events.jsonl"
+    events = [json.loads(x) for x in events_path.read_text().splitlines() if x.strip()] if events_path.exists() else []
+    unreachable = sum(1 for e in events if e.get("event") == "pipeline_unreachable")
     cams = sorted(rows[-1]["cams"])
     windows = _faults_by_cam(schedule, cams)
     explained: dict[str, dict[str, int]] = {}
@@ -351,13 +414,14 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
         )
 
     last = rows[-1]
-    totals = {
-        k: sum(last["cams"][c][k] for c in cams) for k in ("received", "processed", "skipped", *LOSS_KEYS, "reconnects")
-    }
-    expected = totals["received"] + totals["lost_upstream"]
+    totals = {k: sum(last["cams"][c][k] for c in cams) for k in COUNT_KEYS}
+    restart_loss = sum(r["lost_frames_upper"] for r in restarts)
+    expected = totals["received"] + totals["lost_upstream"] + restart_loss
 
-    # leak check: slope of memory / threads / fds after the first 10 minutes
-    steady = [r for r in rows if r["t"] > 600] or rows
+    # leak check: slope of memory / threads / fds after the first 10 minutes of the current process
+    # (a restarted process starts small again, so a slope across a restart means nothing)
+    seg_start = restarts[-1]["t"] if restarts else 0.0
+    steady = [r for r in rows if r["t"] > seg_start + 600] or [r for r in rows if r["t"] >= seg_start]
     hours = np.array([r["t"] / 3600 for r in steady])
 
     def slope(key: str) -> float | None:
@@ -381,9 +445,15 @@ def summarize(out_dir: Path, fps: float = 25.0) -> dict:
             for k in ("down", "reboot")
             if any(r["fault"] == k for r in recovery)
         },
+        # a restart is a failure in its own right (the posting asks for 72 h without one), never "explained"
+        "restarts": len(restarts),
+        "restart_loss_frames_upper": restart_loss,
+        "restart_events": restarts[:50],
+        "pipeline_unreachable_samples": unreachable,
         "unexplained_loss_frames": sum(unexplained.values()),
         "unexplained_by_cam": {c: n for c, n in unexplained.items() if n},
         "unexplained_intervals": unexplained_intervals[:50],
+        "leak_window_start_t": steady[0]["t"],
         "rss_mb": {"start": steady[0]["rss_mb"], "end": last["rss_mb"], "slope_mb_per_h": slope("rss_mb")},
         "threads": {"start": steady[0]["threads"], "end": last["threads"], "slope_per_h": slope("threads")},
         "fds": {"start": steady[0]["fds"], "end": last["fds"], "slope_per_h": slope("fds")},
