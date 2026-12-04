@@ -2,6 +2,8 @@
 # Re-run the fix ladder of docs/findings.md section 8.1: each stage's sweep with the code of its own commit,
 # checked out in a throw-away worktree, on the six MOT17 clips.  Results in results/ladder/<stage>/.
 #   scripts/ladder.sh [STAGE...]          # default: all, a0 .. a8
+#   PROFILE=1 scripts/ladder.sh [STAGE...] # profiles instead (scripts/profile_stage.sh), at 8 streams for a0 and
+#                                          # 30 for the rest, into results/ladder/profiles/
 # Checks the VM clock before and after (scripts/clock_check.py) and refuses to start on a bad one.
 set -uo pipefail
 cd ~/turnstile
@@ -25,11 +27,18 @@ for line in "${STAGES[@]}"; do
   wt=$(mktemp -d /tmp/ladder-XXXX)
   git worktree add --detach -q "$wt" "$commit"
   echo "=== $name at $commit $(date +%T)"
-  # PYTHONPATH puts the stage's package ahead of the editable install of the working tree
-  # shellcheck disable=SC2086
-  PYTHONPATH=$wt OUTROOT=results/ladder bash scripts/bench_stage.sh "$name" "$cams" $args
-  echo "$commit" > "results/ladder/$name/commit.txt"
-  (cd /tmp && PYTHONPATH=$wt ~/turnstile/.venv/bin/python -c "import turnstile; print(turnstile.__file__)") >> "results/ladder/$name/commit.txt"
+  # PYTHONPATH puts the stage's package ahead of the editable install of the working tree. The sweep's camera
+  # simulators run as `python -m` from the repo root and so use the current code; they are not under test.
+  if [ -n "${PROFILE:-}" ]; then
+    pcams=30; [ "$name" = a0-naive ] && pcams=8
+    # shellcheck disable=SC2086
+    PYTHONPATH=$wt PROFDIR=results/ladder/profiles bash scripts/profile_stage.sh "$name-${pcams}cams" "$pcams" $args
+  else
+    # shellcheck disable=SC2086
+    PYTHONPATH=$wt OUTROOT=results/ladder bash scripts/bench_stage.sh "$name" "$cams" $args
+    echo "$commit" > "results/ladder/$name/commit.txt"
+    (cd /tmp && PYTHONPATH=$wt ~/turnstile/.venv/bin/python -c "import turnstile; print(turnstile.__file__)") >> "results/ladder/$name/commit.txt"
+  fi
   git worktree remove --force "$wt"
 done
 python3 scripts/clock_check.py 20 | tee results/ladder/clock-after.txt

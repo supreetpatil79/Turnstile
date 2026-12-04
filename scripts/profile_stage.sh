@@ -1,12 +1,14 @@
 #!/bin/bash
-# usage: scripts/profile_stage.sh NAME CAMS [sweep args...]  -> results/profiles/NAME.{nsys-rep,txt}, NAME-pyspy*.{txt,svg}
+# usage: scripts/profile_stage.sh NAME CAMS [sweep args...]  -> ${PROFDIR:-results/profiles}/NAME.{nsys-rep,txt}, NAME-pyspy*
 cd ~/turnstile
 export PATH="$HOME/turnstile/.venv/bin:$PATH"
 name=$1; cams=$2; shift 2
-P=results/profiles; mkdir -p $P
+P=${PROFDIR:-results/profiles}; mkdir -p "$P"
 REAL=()
 for s in MOT17-04 MOT17-02 MOT17-09 MOT17-03 MOT17-01 MOT17-08; do REAL+=(--clip media/real/${s}_main.mp4 --sub-clip media/real/${s}_sub.mp4); done
-ARGS=(-m turnstile sweep --cams "$cams" "$@" "${REAL[@]}" --duration 40 --warmup 15 --out "$P/$name-run")
+# the entry script, not `-m turnstile`: with -m the repo root goes first on sys.path and a PYTHONPATH that points
+# at another checkout (scripts/ladder.sh) is ignored
+ARGS=(.venv/bin/turnstile sweep --cams "$cams" "$@" "${REAL[@]}" --duration 40 --warmup 15 --out "$P/$name-run")
 echo "nsys profile -t cuda,nvtx,osrt --delay 25 --duration 20 python ${ARGS[*]}" > "$P/$name-commands.txt"
 # 1. nsys: CUDA API, kernels, memcpy, OS runtime, over 20 s of steady state
 nsys profile -t cuda,nvtx,osrt --delay 25 --duration 20 --force-overwrite true -o "$P/$name" \
