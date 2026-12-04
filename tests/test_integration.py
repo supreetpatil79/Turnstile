@@ -58,3 +58,18 @@ def test_a_cut_link_is_charged_as_lost_and_recovers(clip_pair: tuple[Path, Path]
     assert cut["lost_upstream"] >= 3 * 25  # at least the 3 s the link was down
     assert clean["lost_upstream"] == 0
     assert cut["received"] > 0  # it came back
+
+
+def test_a_frozen_link_times_out_and_reconnects(clip_pair: tuple[Path, Path], tmp_path: Path) -> None:
+    # the socket stays open but no bytes arrive: only the read timeout (5 s) can notice
+    main, sub = clip_pair
+    schedule = [{"at": 3, "for": 8, "fault": "stall", "cams": ["cam01"]}]
+    with Building([main], 2, rtsp_port=18554, api="http://127.0.0.1:19997", sub_clips=[sub]) as b:
+        relay = Relay(19555, ("127.0.0.1", 18554), schedule, tmp_path / "events.jsonl")
+        threading.Thread(target=lambda: asyncio.run(relay.serve()), daemon=True).start()
+        time.sleep(0.3)
+        snap = _run(b.urls(stream="sub", port=19555), seconds=18)
+    frozen, clean = snap["cams"]["cam01"], snap["cams"]["cam02"]
+    assert frozen["reconnects"] >= 1
+    assert frozen["received"] > 25 * 5  # before the stall and again after it
+    assert clean["lost_upstream"] == 0

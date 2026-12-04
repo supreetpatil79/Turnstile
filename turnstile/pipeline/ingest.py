@@ -61,6 +61,22 @@ class ReaderOptions:
     max_backoff_s: float = 4.0
 
 
+def open_options(opts: ReaderOptions) -> dict[str, str]:
+    """RTSP over TCP, with the stall timeout enforced by FFmpeg's own socket timeout (microseconds).
+
+    Not PyAV's `timeout=`: PyAV enforces that in an interrupt callback that takes the GIL every time
+    FFmpeg calls it, which is on every socket read. N camera threads waiting for packets then keep
+    the GIL from everything else: profiled at 16 streams, readers held it in 89% of GIL samples and
+    the batching detector, which needs it to drive the GPU, ran a batch in 407 ms instead of 35 ms.
+
+    FFmpeg's RTSP/TCP demuxer gives up on a frozen link only at its second socket timeout (measured:
+    timeout=5 s raised 10.2 s after the last packet), so it gets half the read timeout to keep the
+    stall detected in `read_timeout_s`.
+    """
+    us = int(max(opts.open_timeout_s, opts.read_timeout_s) / 2 * 1e6)
+    return {"rtsp_transport": "tcp", "timeout": str(us)}
+
+
 class Backoff:
     """Quick retries first, then exponential with jitter so 30 cameras don't reconnect in lockstep."""
 
@@ -122,10 +138,7 @@ class CameraReader(threading.Thread):
         return frame.to_ndarray(**self._reformat)
 
     def _open(self):
-        kw: dict = {
-            "options": {"rtsp_transport": "tcp"},
-            "timeout": (self.opts.open_timeout_s, self.opts.read_timeout_s),
-        }
+        kw: dict = {"options": open_options(self.opts)}
         if self.opts.hwaccel:
             from av.codec.hwaccel import HWAccel
 

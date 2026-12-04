@@ -23,7 +23,7 @@ import torch
 import torch.nn.functional as F
 
 from ..pipeline.detect import result_boxes
-from ..pipeline.ingest import CameraReader, ReaderOptions
+from ..pipeline.ingest import CameraReader, ReaderOptions, open_options
 from ..pipeline.ledger import Ledger
 
 log = logging.getLogger("turnstile.gpu")
@@ -73,8 +73,7 @@ class CudaReader(CameraReader):
 
         return av.open(
             self.url,
-            options={"rtsp_transport": "tcp"},
-            timeout=(self.opts.open_timeout_s, self.opts.read_timeout_s),
+            options=open_options(self.opts),  # no PyAV timeout: see open_options
             hwaccel=HWAccel(device_type="cuda", allow_software_fallback=False, is_hw_owned=True),
         )
 
