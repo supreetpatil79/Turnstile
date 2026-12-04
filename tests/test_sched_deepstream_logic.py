@@ -2,7 +2,16 @@ import json
 
 import numpy as np
 
-from deepstream.app.logic import NS, BoxLog, FloorProjector, SourceState, TrackHub, compressed_origin, process_threads
+from deepstream.app.logic import (
+    NS,
+    BoxLog,
+    FloorProjector,
+    SourceState,
+    TrackHub,
+    compressed_origin,
+    process_threads,
+    reconnecting_camera,
+)
 from turnstile.sched.activity import ActivityDetector, CameraScheduler, calibrate_empty
 from turnstile.site import analytics_config, clip_polygon, export_site
 from turnstile.world.layout import mall_atrium
@@ -211,3 +220,23 @@ def test_clip_polygon():
     assert out[:, 0].max() <= 39
     assert out[:, 1].max() <= 29
     assert len(clip_polygon(np.array([[100, 100], [120, 100], [110, 120.0]]), 40, 30)) == 0
+
+
+def test_reconnect_warning_from_nvurisrcbin_names_the_camera():
+    text = "No data from source since last 10 sec. Trying reconnection"  # gstdsnvurisrcbin.cpp, DeepStream 7.1
+    assert reconnecting_camera("src-cam07", text) == "cam07"
+    assert reconnecting_camera("src-cam07", "Internal data stream error.") is None
+    assert reconnecting_camera("detector", text) is None
+
+
+def test_reconnect_is_counted_and_the_outage_is_not_charged_as_upstream_loss():
+    s = SourceState("cam01", FPS, policy="all", stride=1)
+    step = NS // FPS
+    for k in range(10):
+        s.on_compressed(k * step, 800, k == 0)
+    s.on_reconnect()
+    for k in range(500, 510):  # RTSP timestamps after a reconnect have nothing to do with the old ones
+        s.on_compressed(k * step, 800, k == 500)
+    assert s.counts["reconnects"] == 1
+    assert s.counts["lost_upstream"] == 0
+    assert s.counts["received"] == 20

@@ -61,6 +61,18 @@ def compressed_origin(factory: str, parent_factory: str, is_rtsp: bool) -> str |
     return None
 
 
+# nvurisrcbin (DeepStream 7.1) posts this as a bus WARNING from the bin each time its RTSP watchdog resets the
+# source: "No data from source since last %u sec. Trying reconnection". It is the only reconnect signal.
+RECONNECT_WARNING = "Trying reconnection"
+
+
+def reconnecting_camera(src_name: str, text: str) -> str | None:
+    """The camera id behind a bus warning if it reports a reconnect of one of our sources ("src-<cam>")."""
+    if src_name.startswith("src-") and RECONNECT_WARNING in text:
+        return src_name.removeprefix("src-")
+    return None
+
+
 @dataclass
 class SourceState:
     """Frames are seen twice: compressed (after the parser) and decoded (after NVDEC).

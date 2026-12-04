@@ -37,6 +37,7 @@ from deepstream.app.logic import (  # noqa: E402
     TrackHub,
     compressed_origin,
     process_threads,
+    reconnecting_camera,
 )
 from turnstile.site import analytics_config, load_site  # noqa: E402
 
@@ -312,6 +313,8 @@ def main() -> None:
     pipeline = build(site, args, states, hub, metrics, box_log)
     loop = GLib.MainLoop()
 
+    by_cam = {s.cam: s for s in states}
+
     def on_bus(_bus, msg):
         if msg.type == Gst.MessageType.ERROR:
             err, _dbg = msg.parse_error()
@@ -320,6 +323,12 @@ def main() -> None:
             log.error("%s: %s", src, err.message)
             if not src.startswith("src-"):
                 loop.quit()
+        elif msg.type == Gst.MessageType.WARNING:
+            err, _dbg = msg.parse_warning()
+            cam = reconnecting_camera(msg.src.get_name() if msg.src else "", err.message)
+            if cam in by_cam:
+                by_cam[cam].on_reconnect()
+                log.warning("%s: %s", cam, err.message)
         elif msg.type == Gst.MessageType.EOS:
             loop.quit()
         return True
