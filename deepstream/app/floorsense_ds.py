@@ -197,7 +197,10 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
         src.set_property("source-id", i)
         if cam["url"].startswith("rtsp://"):
             for k, v in {
-                "rtsp-reconnect-interval": 2,
+                # seconds without data before nvurisrcbin reconnects: must exceed the GOP (first data after a
+                # reconnect waits for a keyframe) and the start-up of all sessions, or a camera can loop on
+                # reconnects; 2 s left one of 30 cameras resetting forever
+                "rtsp-reconnect-interval": 10,
                 "rtsp-reconnect-attempts": -1,
                 "latency": 200,
                 "select-rtp-protocol": 4,
