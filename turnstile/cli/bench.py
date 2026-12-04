@@ -30,6 +30,8 @@ SWEEP_COLS = (
     "p50_ms",
     "p99_ms",
     "cpu_pct_avg",
+    "gpu_pct_avg",
+    "nvdec_pct_avg",
 )
 
 
@@ -99,6 +101,16 @@ def cmd_sweep(args: argparse.Namespace) -> None:
     print(f"wrote {out_dir}/sweep.csv")
 
 
+def cmd_gpu_idle(args: argparse.Namespace) -> None:
+    """What the GPU does with no pipeline running (a desktop on the same GPU is not idle)."""
+    from ..pipeline.gpustats import GpuSampler
+
+    s = GpuSampler.start_default()
+    time.sleep(args.seconds)
+    s.stop()
+    print(json.dumps({"seconds": args.seconds, "samples": len(s.samples), **s.summary()}))
+
+
 def cmd_soak(args: argparse.Namespace) -> None:
     from ..soak import soak
 
@@ -162,6 +174,10 @@ def register(sub: argparse._SubParsersAction) -> None:
     add_clip_args(p)
     add_pipeline_args(p)
     p.set_defaults(fn=cmd_sweep)
+
+    p = sub.add_parser("gpu-idle", help="GPU SM / NVDEC utilisation with nothing of ours running (the baseline)")
+    p.add_argument("--seconds", type=float, default=30.0)
+    p.set_defaults(fn=cmd_gpu_idle)
 
     p = sub.add_parser("soak", help="long run under a random fault schedule, with a loss and leak report")
     p.add_argument("--cams", type=int, default=8)

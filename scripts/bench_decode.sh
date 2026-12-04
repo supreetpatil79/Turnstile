@@ -8,7 +8,7 @@ MAIN=${MAIN:-16,24,32,40,48}
 SUB=${SUB:-16,32,48,64,96}
 COMMON=(--detector null --duration "${DURATION:-20}" --warmup 5 "$@")
 
-run() { local name=$1; shift; echo "== $name"; $PY -m turnstile sweep "${COMMON[@]}" "$@" --out "results/decode-$name" > "results/decode-$name.log" 2>&1; cut -d, -f1-4,6-12 "results/decode-$name/sweep.csv"; }
+run() { local name=$1; shift; echo "== $name"; $PY -m turnstile sweep "${COMMON[@]}" "$@" --out "results/decode-$name" > "results/decode-$name.log" 2>&1; cat "results/decode-$name/sweep.csv"; }
 
 run main-threads-auto   --cams "$MAIN"
 run main-threads-dt2    --cams "$MAIN" --decode-threads 2

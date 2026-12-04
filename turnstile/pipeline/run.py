@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import psutil
 
 from . import detect
+from .gpustats import GpuSampler
 from .ingest import QueueSink, ReaderOptions, start_readers
 from .ledger import Ledger, format_table
 
@@ -211,8 +212,10 @@ def run(
                 total += p.cpu_percent(None)
         return total
 
+    gpu = GpuSampler.start_default()
     pipe.stop.wait(warmup_s)
     pipe.ledger.reset()
+    gpu.reset()
     cpu_all()
     cpu_samples: list[float] = []
     end = time.monotonic() + duration_s
@@ -231,9 +234,11 @@ def run(
         pass
     finally:
         snap = pipe.ledger.snapshot()
+        gpu.stop()
         pipe.close()
 
     snap["totals"]["cpu_pct_avg"] = round(sum(cpu_samples) / len(cpu_samples), 1) if cpu_samples else None
+    snap["totals"].update(gpu.summary())
     snap["config"] = config_dict(cfg)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
