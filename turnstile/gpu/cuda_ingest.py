@@ -46,6 +46,24 @@ def nv12_to_rgb(y: torch.Tensor, uv: torch.Tensor, out_hw: tuple[int, int]) -> t
     return rgb.clamp_(0.0, 1.0)
 
 
+def plane_to_tensor(plane) -> torch.Tensor:
+    """A PyAV CUDA frame plane -> torch CUDA tensor, zero-copy.
+
+    `torch.from_dlpack(plane)` would call `plane.__dlpack__(stream=<torch's current stream>)`,
+    which PyAV refuses: it only exports CUDA planes with stream=None and leaves ordering to the
+    caller. So take the capsule ourselves. Ordering holds without a device-wide sync because
+    with `is_hw_owned` PyAV opens the device's primary context (the one PyTorch uses) and
+    FFmpeg queues NVDEC's surface copy on that context's default stream; use the result on
+    PyTorch's default stream (see `on_decode_stream`) and it runs after the copy.
+    """
+    return torch.from_dlpack(plane.__dlpack__())
+
+
+def on_decode_stream():
+    """Context manager: run GPU work on the default stream, where FFmpeg wrote the frame."""
+    return torch.cuda.stream(torch.cuda.default_stream())
+
+
 class CudaReader(CameraReader):
     """CameraReader whose frames stay on the GPU. The sink receives a (3, h, w) CUDA tensor."""
 
@@ -61,10 +79,9 @@ class CudaReader(CameraReader):
         )
 
     def _convert(self, frame) -> torch.Tensor:
-        y = torch.from_dlpack(frame.planes[0])
-        uv = torch.from_dlpack(frame.planes[1])
         w, h = self.opts.size
-        return nv12_to_rgb(y, uv, (h, w))
+        with on_decode_stream():
+            return nv12_to_rgb(plane_to_tensor(frame.planes[0]), plane_to_tensor(frame.planes[1]), (h, w))
 
 
 class GpuQueue:
@@ -107,7 +124,8 @@ class TrtDetector:
     def __call__(self, images):
         batch = torch.stack(images)  # B,3,h,w on GPU, already in [0, 1]
         with self.lock:
-            results = self.model.predict(batch, classes=[0], imgsz=self.imgsz, verbose=False, half=True)
+            # no half=: the engine's precision is fixed at build time (FP16 via ModelOpt), its input stays FP32
+            results = self.model.predict(batch, classes=[0], imgsz=self.imgsz, verbose=False)
         return result_boxes(results)
 
 
