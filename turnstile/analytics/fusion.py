@@ -64,11 +64,22 @@ class GlobalTrack:
 
 
 class Fusion:
-    def __init__(self, mode: str = "reid", params: FusionParams | None = None):
+    def __init__(
+        self,
+        mode: str = "reid",
+        params: FusionParams | None = None,
+        keep_history: bool = True,
+        keep_closed: bool = True,
+    ):
+        """keep_history / keep_closed: every track's path, and every finished track, for scoring a run
+        afterwards. A live pipeline turns both off: kept for days they grow without bound (about 290 MB an
+        hour with 30 cameras of crowded footage)."""
         assert mode in ("position", "reid")
         self.mode, self.p = mode, params or params_for(mode)
+        self.keep_history, self.keep_closed = keep_history, keep_closed
         self.active: dict[int, GlobalTrack] = {}
         self.closed: list[GlobalTrack] = []
+        self.just_closed: list[int] = []  # identities that ended in the last step (closed or merged away)
         self.binding: dict[tuple[str, int], int] = {}
         self.binding_seen: dict[tuple[str, int], float] = {}
         self.alias: dict[int, int] = {}
@@ -88,6 +99,7 @@ class Fusion:
         return g
 
     def step(self, t: float, locals_: list[LocalTrack]) -> list[GlobalTrack]:
+        self.just_closed = []
         obs: dict[int, list[LocalTrack]] = defaultdict(list)
         unbound: list[LocalTrack] = []
         for lt in locals_:
@@ -111,7 +123,8 @@ class Fusion:
             g.emb = e / np.linalg.norm(e)
             g.last_seen = t
             g.cams = {lt.cam for lt in lts}
-            g.history.append((t, float(g.pos[0]), float(g.pos[1])))
+            if self.keep_history:
+                g.history.append((t, float(g.pos[0]), float(g.pos[1])))
             for lt in lts:
                 g.gt.update(lt.gt)  # cumulative counts; only the argmax is used
         self.observed_now = set(obs)
@@ -119,7 +132,13 @@ class Fusion:
         self._merge(obs)
 
         for gid in [gid for gid, g in self.active.items() if t - g.last_seen > self.p.gap_window_s]:
-            self.closed.append(self.active.pop(gid))
+            g = self.active.pop(gid)
+            self.just_closed.append(gid)
+            if self.keep_closed:
+                self.closed.append(g)
+        if self.just_closed and not self.keep_closed:
+            # an alias only matters while it leads to a live identity
+            self.alias = {a: b for a, b in self.alias.items() if self._resolve(b) in self.active}
         for key in [k for k, ts in self.binding_seen.items() if t - ts > self.p.binding_ttl_s]:
             self.binding_seen.pop(key)
             self.binding.pop(key, None)
@@ -242,6 +261,7 @@ class Fusion:
         keep.gt.update(gone.gt)
         keep.cams |= gone.cams
         self.alias[gone.gid] = keep.gid
+        self.just_closed.append(gone.gid)
         for key, gid in list(self.binding.items()):
             if gid == gone.gid:
                 self.binding[key] = keep.gid

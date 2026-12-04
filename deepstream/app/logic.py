@@ -212,7 +212,8 @@ class TrackHub:
     ):
         self.tick_s = tick_s
         self.report_s = report_s or site.get("report_minutes", 15) * 60
-        self.fusion = Fusion("position")
+        # live for days: no per-track history and no finished tracks kept (they are for offline scoring)
+        self.fusion = Fusion("position", keep_history=False, keep_closed=False)
         self.doors = DoorCounter(
             [
                 Door(
@@ -268,6 +269,7 @@ class TrackHub:
         keys = [g.gid for g in glob]
         xy = np.array([g.pos for g in glob]).reshape(-1, 2)
         self.doors.update(zip(keys, xy, strict=True))
+        self.doors.forget(self.fusion.just_closed)
         self._qlen.append(self.queue.update(t, keys, xy))
         self._occ.append(len(glob))
         if self.track_log:

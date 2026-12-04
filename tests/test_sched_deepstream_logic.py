@@ -287,3 +287,24 @@ def test_the_muxer_is_live_for_cameras_and_not_for_files():
     assert mux_is_live(["rtsp://relay:9554/cam01_sub", "rtsp://relay:9554/cam02_sub"])
     assert not mux_is_live(["file:///media/world/cam01.mp4", "file:///media/world/cam02.mp4"])
     assert mux_is_live(["file:///media/world/cam01.mp4", "rtsp://relay:9554/cam02_sub"])  # any camera: live
+
+
+def test_track_hub_state_stays_bounded_over_many_people():
+    # people walk through the north door one after another for a simulated hour; the hub must not keep
+    # anything per person once they are gone (it ran for days and grew by about 290 MB an hour)
+    _, site = _site()
+    hub = TrackHub(site, report_s=1e9)
+    t = 0.0
+    for person in range(600):
+        for y in np.linspace(24.5, 19.0, 15):
+            hub.observe("cam01", person, np.array([20.0, y]), t)
+            hub.tick(t)
+            t += 0.2
+        t += 6.0  # gone long enough for fusion to close them
+    hub.tick(t)
+    assert sum(hub.doors.ins.values()) == 600
+    assert not hub.fusion.closed
+    assert len(hub.fusion.active) <= 2
+    assert all(not g.history for g in hub.fusion.active.values())
+    assert len(hub.fusion.alias) <= 2
+    assert len(hub.doors.side) <= 4

@@ -218,3 +218,19 @@ def test_littles_law_matches_a_steady_queue():
     w = zd.littles_wait()
     assert w is not None
     assert abs(w - 30.0) < 3.0
+
+
+def test_door_counter_forgets_ended_identities_without_losing_counts():
+    from turnstile.analytics.counting import DoorCounter
+    from turnstile.world.layout import mall_atrium
+
+    door = next(d for d in mall_atrium().doors if d.name == "north")
+    dc = DoorCounter([door])
+    path = [door.line_point - door.inward * 2.0, door.line_point + door.inward * 2.0]
+    for pid in range(3):
+        for p in path:
+            dc.update([(pid, p)])
+    assert dc.ins["north"] == 3
+    dc.forget([0, 1])
+    assert {k[1] for k in dc.side} == {2}
+    assert dc.ins["north"] == 3

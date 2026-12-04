@@ -47,6 +47,12 @@ class DoorCounter:
                 else:
                     self.outs[door.name] += 1
 
+    def forget(self, keys: Iterable[Hashable]) -> None:
+        """Drop the side each door last saw these identities on (they ended: closed or merged away)."""
+        gone = set(keys)
+        if gone:
+            self.side = {k: v for k, v in self.side.items() if k[1] not in gone}
+
     def take(self) -> tuple[dict[str, int], dict[str, int]]:
         ins, outs = dict(self.ins), dict(self.outs)
         self.ins.clear()
