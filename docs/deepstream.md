@@ -55,9 +55,11 @@ With the pipeline reading from the relay (`site-export --port 9554`), on the hos
 
 ```bash
 turnstile soak --cams 9 --hours 72 --stream sub --external-metrics http://localhost:9108/metrics
+scripts/ds_soak.sh NAME 72 30 all 1      # the same with 30 real-footage cameras, the pipeline restarted onto
+                                         # the soak's relay and a clock check either side: results/soak/NAME/
 ```
 
-The soak report attributes every lost frame to a scheduled fault or calls it unexplained, and records memory, threads and file handles from the pipeline's own process metrics.
+The soak report attributes every lost frame to a scheduled fault or calls it unexplained, and records memory, threads and file handles from the pipeline's own process metrics. The first minute has no faults; loss while the pipeline connects to its cameras is reported as start-up loss. A pipeline restart is counted on its own and never explained away.
 
 ## 5. Score it against ground truth
 
