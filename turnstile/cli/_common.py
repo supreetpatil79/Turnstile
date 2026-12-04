@@ -56,7 +56,7 @@ def add_pipeline_args(p: argparse.ArgumentParser) -> None:
     g.add_argument("--host", default="127.0.0.1")
     g.add_argument("--port", type=int, default=8554, help="8554 = recorder direct, 9554 = through the fault relay")
     g.add_argument("--stream", choices=("main", "sub"), default="main", help="main = 1080p, sub = 640x360")
-    g.add_argument("--arch", choices=("threads", "procs", "cuda"), default="threads")
+    g.add_argument("--arch", choices=("naive", "threads", "procs", "cuda"), default="threads")
     g.add_argument("--procs", type=int, default=4, help="decoder processes (--arch procs)")
     g.add_argument("--slots-per-proc", type=int, default=32)
     g.add_argument("--hwaccel", help="hardware decode: videotoolbox (macOS), cuda (NVIDIA)")

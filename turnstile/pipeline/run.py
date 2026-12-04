@@ -1,5 +1,6 @@
 """Pipeline runner: ingest (threads or processes) -> batching workers -> detector, all through one ledger.
 
+arch=naive    per-camera threads that decode and run the detector inline, batch 1 (what people write first)
 arch=threads  per-camera reader threads, one in-process queue (the baseline)
 arch=procs    decoder processes writing into shared memory (see multiproc.py)
 arch=cuda     NVDEC decode, frames stay on the GPU (see gpu/cuda_ingest.py; NVIDIA only)
@@ -136,6 +137,13 @@ class Pipeline:
         self.stop = threading.Event()
         self.pool: DecoderPool | None = None
         self.source: FrameSource
+        if cfg.arch == "naive":
+            from .naive import NoQueue, start_naive_readers
+
+            start_naive_readers(cfg.urls, self._make_detector, self.ledger, self.stop, cfg.reader)
+            self.naive_source = NoQueue()
+            self.workers: list[Worker] = []
+            return
         if cfg.arch == "threads":
             q: queue.Queue = queue.Queue(maxsize=cfg.queue_size)
             start_readers(cfg.urls, QueueSink(q, self.ledger, cfg.drop), self.ledger, self.stop, cfg.reader)
@@ -153,24 +161,26 @@ class Pipeline:
             self.source = gq
         else:
             raise ValueError(f"unknown arch {cfg.arch!r}")
-        det: detect.Detector
-        if cfg.detector == "trt":
-            from ..gpu.cuda_ingest import TrtDetector
-
-            det = TrtDetector(cfg.weights, imgsz=(cfg.reader.size[1], cfg.reader.size[0]))
-        else:
-            det = detect.build(
-                cfg.detector,
-                cost_base_ms=cfg.cost_base_ms,
-                cost_per_image_ms=cfg.cost_per_image_ms,
-                weights=cfg.weights,
-            )
+        det = self._make_detector()
         self.workers = [Worker(i, self.source, det, self.ledger, cfg, self.stop) for i in range(cfg.workers)]
         for w in self.workers:
             w.start()
 
+    def _make_detector(self) -> detect.Detector:
+        cfg = self.cfg
+        if cfg.detector == "trt":
+            from ..gpu.cuda_ingest import TrtDetector
+
+            return TrtDetector(cfg.weights, imgsz=(cfg.reader.size[1], cfg.reader.size[0]))
+        return detect.build(
+            cfg.detector,
+            cost_base_ms=cfg.cost_base_ms,
+            cost_per_image_ms=cfg.cost_per_image_ms,
+            weights=cfg.weights,
+        )
+
     def queue_depth(self) -> int:
-        return self.source.qsize()
+        return self.naive_source.qsize() if self.cfg.arch == "naive" else self.source.qsize()
 
     def close(self) -> None:
         self.stop.set()
