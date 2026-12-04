@@ -261,7 +261,7 @@ What this says:
 
 - **The headline: 30 camera substreams, every frame, on one RTX 4070, with nothing lost.** The pipeline ran 750 detector frames/s at a p99 of 60.6 ms, using 41.5% of the GPU, 12.2% of NVDEC and 1.79 CPU cores. Memory moved by 48 MB over the 300 s window and the thread count did not change. The soak (section 9) is the test of whether that holds over days.
 - **The GPU % does not follow the detector's load.** A fifth of the detector frames (stride 5) took the GPU from 41.5% to 37.5%, not to a fifth of it. `dmon`'s SM figure is the share of time any kernel is running. NVDEC's colour conversion, the muxer's scaling and the tracker run on every decoded frame, and the desktop shares the card. Detector frames/s is the measure of saved compute that carries to a bigger site.
-- **Compute follows people saves nothing when people are always in view, and it should not.** These MOT17 scenes are crowded in every frame. With no empty-scene calibration the scheduler fails open (`ds30-activity-s5`) and runs like `--policy all` at the same stride. With a calibration (`ds30-activity-cal-s5`), every camera stayed awake for the whole window (5.01 detector frames/s per camera, the stride's rate), on bitstream motion alone: the image used for these four runs was built before the tracker hold (5e7dae5), which would only keep cameras awake longer. The calibration is a proxy, because real crowded footage has no empty level to learn from: the 5th percentile of each clip's P-frame sizes, written by `scripts/site_proxy_calibrate.py`, 853 to 1,378 bytes against medians of 1,805 to 2,014. Where the saving comes from, quiet and night hours, is measured on rendered footage below, because no real empty footage of these scenes exists.
+- **Compute follows people saves nothing when people are always in view, and it should not.** These MOT17 scenes are crowded in every frame. With no empty-scene calibration the scheduler fails open (`ds30-activity-s5`) and runs like `--policy all` at the same stride. With a calibration (`ds30-activity-cal-s5`), every camera stayed awake for the whole window (5.01 detector frames/s per camera, the stride's rate), on bitstream motion alone: the image used for these four runs was built before the tracker hold (5e7dae5), which would only keep cameras awake longer. The calibration is a proxy, because real crowded footage has no empty level to learn from: the 5th percentile of each clip's P-frame sizes, written by `scripts/site_proxy_calibrate.py`, 853 to 1,378 bytes against medians of 1,805 to 2,014. Section 8.5 puts the real-footage saving next to the simulated quiet and night figures.
 
 ### 8.4 Accuracy on real footage: DeepStream against MOT17's ground truth
 
@@ -273,16 +273,16 @@ scripts/mot17_run.sh all-s1 all 1                                 # also: all-s5
 python scripts/mot_score.py --run results/mot17/all-s1 --mot ~/datasets/mot17det/train   # activity-cal-s5 activity 5 -cal
 ```
 
-Each sequence is encoded at its native size and frame rate (H.264, CRF 23, 2 s GOP), played once (`--play-once`, not real time). Scores are in `results/mot17/<run>/score.txt` and `scores.json`. Each run is scored two ways. Over **all frames**, a frame the detector skipped counts its people as missed. Over **processed frames**, only the frames the detector ran on are scored, which isolates accuracy from the stride.
+Each sequence is encoded at its native size and frame rate (H.264, CRF 23, 2 s GOP), played once (`--play-once`, not real time). Scores are in `results/mot17/<run>/score.txt` and `scores.json`, from the image at c4c0233. A first pass on the image before it (muxer live-source on for files, `results/mot17-image1/`) gave the same numbers, except `activity-cal-s5` (precision 89.4, MOTA 27.0, IDF1 39.1, 215 ID switches). Each run is scored two ways. Over **all frames**, a frame the detector skipped counts its people as missed. Over **processed frames**, only the frames the detector ran on are scored, which isolates accuracy from the stride.
 
 | run | frames through the detector | det recall | det precision | MOTA | IDF1 | HOTA | ID switches |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `all-s1`: every frame | 100% | 38.2 | 89.6 | 33.2 | 44.6 | 37.0 | 382 |
 | `all-s5`: every 5th frame, processed frames | 20.2% | 38.3 | 89.6 | 26.8 | 38.0 | 31.7 | 326 |
 | `activity-s5`: no calibration, processed frames | 20.2% | 38.3 | 89.6 | 26.8 | 38.0 | 31.7 | 326 |
-| `activity-cal-s5`: proxy calibration, processed frames | 17.5% | 38.4 | 89.4 | 27.0 | 39.1 | 32.4 | 215 |
+| `activity-cal-s5`: proxy calibration, processed frames | 17.5% | 38.4 | 89.5 | 27.1 | 39.2 | 32.4 | 216 |
 | `all-s5`, all frames | 20.2% | 7.7 | 89.6 | 5.4 | 9.5 | 6.7 | 326 |
-| `activity-cal-s5`, all frames | 17.5% | 6.6 | 89.4 | 4.6 | 8.4 | 5.9 | 215 |
+| `activity-cal-s5`, all frames | 17.5% | 6.6 | 89.5 | 4.6 | 8.5 | 5.9 | 216 |
 
 Per sequence, every frame (`all-s1`):
 
@@ -300,12 +300,37 @@ What this says:
 
 - **The detector is precise and misses small and occluded people.** 89.6% of its boxes are real people, but it finds 38.2% of the labelled ones. The misses are concentrated where people are small or hidden: MOT17-02 and -04 (24.5% and 32.7%) against MOT17-09 at 67.2%. The pipeline is not losing them. The Python path's own check on 88 to 175 frames of the same footage, with the same model and confidence threshold (`scripts/detector_recall.py`, `results/recall/`), found 22.6% on MOT17-02, 30.1% on MOT17-04 and 62.4% on MOT17-09. Of the people at least half visible it found 49.9%, 48.2% and 87.4%. YOLO11n at a 640 px input is the limit. A larger model, or a higher input resolution for high-mounted cameras, is the lever, and costs GPU that section 8.3 shows is available.
 - **Footfall needs people at doors, not every person in every frame.** A door count misses a person only if the tracker never holds them across the line. That is a property of the camera's placement over the door, not of MOT17's wide street scenes. The rendered-footage counts in section 6 measure that part. They are labelled as rendered, because the detector there is a sensor model, not YOLO.
-- **Compute follows people kept accuracy where it ran, and ran less.** With the proxy calibration the detector ran on 17.5% of frames instead of 20.2%, 13% fewer, mostly on the moving-camera sequences (MOT17-10: 13.3%, -11: 15.1%). On the frames it did run, recall, MOTA, IDF1 and HOTA match or beat stride 5, with fewer ID switches (215 against 326). This image includes the tracker hold (5e7dae5). Without a calibration the run is identical to `--policy all`, frame for frame, as designed.
+- **Compute follows people kept accuracy where it ran, and ran less.** With the proxy calibration the detector ran on 17.5% of frames instead of 20.2%, 13% fewer, mostly on the moving-camera sequences (MOT17-10: 13.3%, -11: 15.1%). On the frames it did run, recall, MOTA, IDF1 and HOTA match or beat stride 5, with fewer ID switches (216 against 326). This image includes the tracker hold (5e7dae5). Without a calibration the run is identical to `--policy all`, frame for frame, as designed.
 - **Skipping frames costs tracking, not detection.** At stride 5, recall per processed frame is unchanged (38.3 against 38.2), but MOTA on processed frames falls from 33.2 to 26.8 and IDF1 from 44.6 to 38.0. The tracker sees each person move five times as far between updates, and the moving-camera sequences suffer most (MOT17-13: MOTA 7.8 against 23.7). For static building cameras and people walking at 1.4 m/s, 5 fps is enough to count. For tracking through crowds it is not free.
+
+### 8.5 `--policy all` against `--policy activity`: what compute-follows-people saves
+
+The honest number comes from real footage through DeepStream. Real footage of these scenes is busy all the time, so the saving there is small. The large savings are in quiet and night hours, and those are measured only in simulation, because there is no real empty footage to run.
+
+**Real footage, DeepStream (measured):**
+
+| footage | detector frames, `all` stride 5 | detector frames, `activity` | saved | accuracy where the detector ran |
+|---|---:|---:|---:|---|
+| MOT17 train, 7 sequences, proxy calibration, tracker hold (section 8.4) | 20.2% of frames | 17.5% | 13% | same or better: MOTA 27.1 / IDF1 39.2 / HOTA 32.4 against 26.8 / 38.0 / 31.7 |
+| 30 relay cameras, crowded MOT17 clips, proxy calibration (section 8.3) | 150.3 frames/s | 150.3 frames/s | 0% | not scored (no ground truth through the relay) |
+
+GPU %: on the 30-camera runs, 37.5 for `all` and 37.3 for `activity`, so no saving. The MOT17 scoring runs play files flat out, so their GPU % does not mean anything and was not recorded. Footfall cannot be scored on real footage here: MOT17 has no doors, and its labels are per frame, not counts. WILDTRACK, whose people cross a calibrated floor in 7 views, is the planned real-footage test for counts.
+
+**Simulated quiet and night hours (schedule-eval, section 6; a sensor model on rendered video, not YOLO):** with the tracker holding cameras awake, the detector ran on 94% of the standard pipeline's frames when busy, 66% when quiet and 25% at night. The footfall error was +3.5% against +9.3% for the standard pipeline when busy (86 people), and 0 in both when quiet (13) and at night (2). These are the figures to quote for off-peak savings, labelled as simulated.
+
+**DeepStream on the rendered scenes: a consistency check, not a saving.** The same rendered clips were played in real time through DeepStream (`scripts/ds_render_run.sh render-<traffic>-<policy> results/schedule-<traffic> <policy> 5`, `results/ds/render-*`). YOLO finds none of the rendered people, so the tracker never holds a camera awake, and the activity policy runs on motion alone. That makes it look cheaper than it would with people being tracked, and every footfall estimate is 0. What the runs do show is that DeepStream's gate skips the frames the simulation says motion-only scheduling would skip:
+
+| traffic | detector frames/s, `all` | `activity` (share) | schedule-eval, activity only (share) | GPU %, `all` → `activity` | frames lost |
+|---|---:|---:|---:|---:|---:|
+| busy | 45.0 | 41.4 (92%) | 94% | 45.8 → 37.6 | 0 |
+| quiet | 45.0 | 24.1 (54%) | 54% | 37.6 → 20.6 | 0 |
+| night | 45.0 | 7.3 (16%) | 19% | 35.2 → 8.9 | 0 |
+
+So the gate behaves in DeepStream as simulated. The GPU % drop on the quiet and night rows is an upper bound on the saving, not the saving: with people tracked, cameras would stay awake longer, as in the "activity + tracks" rows of section 6.
 
 ## Next
 
-1. GPU box: run the DeepStream stack ([deepstream.md](deepstream.md)) with `--policy all` and `--policy activity` on the rendered footage and on cameras through the relay; record detector batch occupancy, GPU and NVDEC utilisation; then the 72-hour soak with `--external-metrics`.
-2. Real recordings: re-encode WILDTRACK as VBR substreams, re-run section 6, and score real detections with the same tracker and fusion against its annotations.
-3. Queue wait by Little's law instead of per-person dwell.
-4. Nightly recount on real recordings to give the audit bands real data.
+1. The 1-hour soak with injected faults on 30 cameras, then the 72-hour soak (`scripts/ds_soak.sh`).
+2. WILDTRACK: real detections through the same tracker and fusion on its 7 calibrated views, scored for unique-person counts and multi-camera tracking against its annotations.
+3. Detector recall on small and occluded people (section 8.4): a larger YOLO11 or a higher input resolution for high-mounted cameras, measured against the GPU headroom in section 8.3.
+4. Nightly recount on real recordings, to give the audit bands real data.
