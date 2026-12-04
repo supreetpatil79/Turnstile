@@ -23,6 +23,10 @@ COPY deepstream ./deepstream
 # nvinfer (via DeepStream-Yolo) writes the built engine to the working directory: keep it on the models volume
 WORKDIR /models
 
+# GIO asks libproxy for a proxy on every RTSP connect; with 30 cameras connecting at once libproxy throws
+# ("Unable to read configuration") and aborts the process. Cameras are on the site LAN: no proxy lookup.
+ENV GIO_USE_PROXY_RESOLVER=dummy
+
 EXPOSE 9108
 HEALTHCHECK --interval=30s --timeout=5s --start-period=600s CMD curl -fs localhost:9108/metrics >/dev/null || exit 1
 ENTRYPOINT ["python3", "/app/deepstream/app/floorsense_ds.py"]
