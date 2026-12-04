@@ -22,6 +22,7 @@ import threading
 import torch
 import torch.nn.functional as F
 
+from ..pipeline.detect import result_boxes
 from ..pipeline.ingest import CameraReader, ReaderOptions
 from ..pipeline.ledger import Ledger
 
@@ -107,7 +108,7 @@ class TrtDetector:
         batch = torch.stack(images)  # B,3,h,w on GPU, already in [0, 1]
         with self.lock:
             results = self.model.predict(batch, classes=[0], imgsz=self.imgsz, verbose=False, half=True)
-        return [r.boxes.xyxy for r in results]
+        return result_boxes(results)
 
 
 def start_cuda_readers(

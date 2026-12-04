@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, Protocol
 
 
@@ -37,6 +37,31 @@ class CostModelDetector:
         return [[] for _ in images]
 
 
+def result_boxes(results: Iterable[object]) -> list[Any]:
+    """Ultralytics results -> one (n, 4) xyxy tensor or array per image.
+
+    `predict` is typed as returning results or tensors, and `Results.boxes` is None for
+    non-detection models; anything but a detection result is a wiring error, not "no people".
+    """
+    from ultralytics.engine.results import Results
+
+    out = []
+    for r in results:
+        if not isinstance(r, Results) or r.boxes is None:
+            raise TypeError(f"expected detection results with boxes, got {type(r).__name__}")
+        out.append(r.boxes.xyxy)
+    return out
+
+
+def to_list(xyxy: Any) -> list[list[float]]:
+    """A box tensor (any device) or array -> plain nested lists."""
+    import numpy as np
+
+    if hasattr(xyxy, "cpu"):
+        xyxy = xyxy.cpu().numpy()
+    return np.asarray(xyxy).tolist()
+
+
 class YoloDetector:
     def __init__(self, weights: str = "yolo11n.pt", device: str | None = None, imgsz: int = 640):
         from ultralytics import YOLO  # optional dependency
@@ -50,8 +75,8 @@ class YoloDetector:
         self.imgsz = imgsz
 
     def __call__(self, images: Sequence[Any]) -> list[Any]:
-        results = self.model.predict(images, classes=[0], imgsz=self.imgsz, device=self.device, verbose=False)
-        return [r.boxes.xyxy.cpu().numpy().tolist() for r in results]
+        results = self.model.predict(list(images), classes=[0], imgsz=self.imgsz, device=self.device, verbose=False)
+        return [to_list(b) for b in result_boxes(results)]
 
 
 def build(name: str, **kw) -> Detector:
