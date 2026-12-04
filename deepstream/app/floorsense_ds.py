@@ -181,7 +181,37 @@ def analytics_probe(pad, info, ctx):
     return Gst.PadProbeReturn.OK
 
 
-def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: Metrics, box_log: BoxLog | None):
+def detector_probe(pad, info, ctx):
+    """Raw detector output, before the tracker adjusts boxes or holds new objects on probation."""
+    buf = info.get_buffer()
+    if buf is None:
+        return Gst.PadProbeReturn.OK
+    cams, det_log = ctx
+    l_frame = pyds.gst_buffer_get_nvds_batch_meta(hash(buf)).frame_meta_list
+    while l_frame is not None:
+        fm = pyds.NvDsFrameMeta.cast(l_frame.data)
+        boxes = []
+        l_obj = fm.obj_meta_list
+        while l_obj is not None:
+            om = pyds.NvDsObjectMeta.cast(l_obj.data)
+            if om.class_id == 0:
+                r = om.rect_params
+                boxes.append((-1, r.left, r.top, r.width, r.height, om.confidence))
+            l_obj = l_obj.next
+        det_log.write(cams[fm.source_id], fm.buf_pts, boxes)
+        l_frame = l_frame.next
+    return Gst.PadProbeReturn.OK
+
+
+def build(
+    site: dict,
+    args,
+    states: list[SourceState],
+    hub: TrackHub,
+    metrics: Metrics,
+    box_log: BoxLog | None,
+    det_log: BoxLog | None = None,
+):
     cams = [c["id"] for c in site["cameras"]]
     w, h = site["cameras"][0]["image_size"]
     n = len(cams)
@@ -250,6 +280,8 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
     analytics.get_static_pad("src").add_probe(
         Gst.PadProbeType.BUFFER, analytics_probe, (states, cams, FloorProjector(site), hub, metrics, box_log)
     )
+    if det_log is not None:
+        pgie.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, detector_probe, (cams, det_log))
     return pipeline
 
 
@@ -266,6 +298,7 @@ def main() -> None:
     ap.add_argument("--mqtt", help="host:port to also publish reports to (topic floorsense/<site>/reports)")
     ap.add_argument("--track-log", help="fused tracks as JSON lines, for scoring against ground truth")
     ap.add_argument("--box-log", help="per-camera boxes and track ids per processed frame, JSON lines (MOT scoring)")
+    ap.add_argument("--det-log", help="the same for the detector's own boxes, before the tracker")
     ap.add_argument("--report-s", type=float, help="report interval override in seconds")
     ap.add_argument("--play-once", action="store_true", help="file sources: play once and exit at the end")
     ap.add_argument("--realtime", action="store_true", help="file sources: play at their frame rate, not flat out")
@@ -315,7 +348,8 @@ def main() -> None:
 
     Gst.init(None)
     box_log = BoxLog(Path(args.box_log), site.get("fps", 25)) if args.box_log else None
-    pipeline = build(site, args, states, hub, metrics, box_log)
+    det_log = BoxLog(Path(args.det_log), site.get("fps", 25)) if args.det_log else None
+    pipeline = build(site, args, states, hub, metrics, box_log, det_log)
     loop = GLib.MainLoop()
 
     by_cam = {s.cam: s for s in states}
@@ -359,8 +393,9 @@ def main() -> None:
         pipeline.set_state(Gst.State.NULL)
         if args.play_once:
             hub.flush(time.time())  # the partial last window is the whole result of a file run
-        if box_log is not None:
-            box_log.close()
+        for log_file in (box_log, det_log):
+            if log_file is not None:
+                log_file.close()
     stalled = metrics.last_batch is not None and time.time() - metrics.last_batch > args.stall_s
     sys.exit(1 if stalled else 0)
 

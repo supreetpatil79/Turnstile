@@ -11,7 +11,11 @@ requires-python = ">=3.10"
 dependencies = ["numpy>=1.26", "scipy>=1.11", "pyyaml>=6"]
 
 [project.optional-dependencies]
-bench = ["av>=14", "psutil>=5.9", "motmetrics>=1.4", "nvidia-ml-py>=12"]
+bench = [
+  "av>=14", "psutil>=5.9", "motmetrics>=1.4", "nvidia-ml-py>=12",
+  # MOTChallenge scorer (HOTA); not on PyPI, so pinned to the commit scripts/mot_score.py was checked against
+  "trackeval @ git+https://github.com/JonathonLuiten/TrackEval@12c8791b303e0a0b50f753af204249e622d0281a",
+]
 deepstream = ["prometheus-client>=0.20", "paho-mqtt>=2"]
 dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.6", "mypy>=1.10", "types-PyYAML", "types-psutil", "pre-commit>=3"]
 
