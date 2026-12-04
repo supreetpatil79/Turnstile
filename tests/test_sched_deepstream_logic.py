@@ -257,3 +257,26 @@ def test_reconnect_is_counted_and_the_outage_is_not_charged_as_upstream_loss():
     assert s.counts["reconnects"] == 1
     assert s.counts["lost_upstream"] == 0
     assert s.counts["received"] == 20
+
+
+def test_a_tracked_person_keeps_an_idle_camera_awake():
+    s = SourceState("cam01", FPS, policy="activity", stride=5, empty_bytes=300.0)
+    step, pts = NS // FPS, 0
+
+    def gop_through_detector(p_size):
+        nonlocal pts
+        passed = 0
+        for size, key in _gop(1, p_size):
+            s.on_compressed(pts, size, key)
+            passed += s.on_decoded(pts)
+            pts += step
+        return passed
+
+    for _ in range(4):
+        idle = gop_through_detector(300)  # the empty-scene size: no motion
+    assert idle == 1  # keyframes only
+    s.on_processed(tracking=True)  # someone standing still, held by the tracker
+    assert gop_through_detector(300) == 10  # keyframe + every 5th frame of the 50-frame GOP
+    assert s.active
+    s.on_processed(tracking=False)  # they left
+    assert gop_through_detector(300) == 1

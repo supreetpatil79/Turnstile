@@ -84,7 +84,9 @@ class SourceState:
 
     cam: str
     fps: float
-    policy: str = "activity"  # "all" = standard pipeline (every `stride`-th frame), "activity" = compute follows people
+    # "all" = standard pipeline (every `stride`-th frame); "activity" = compute follows people: keyframes while
+    # the bitstream is quiet, every `stride`-th frame while it shows motion or the tracker holds someone in view
+    policy: str = "activity"
     stride: int = 5
     empty_bytes: float | None = None
     counts: Counter = field(default_factory=Counter)
@@ -98,7 +100,9 @@ class SourceState:
 
     @property
     def active(self) -> bool:
-        return bool(self.scheduler.detector.active) if self.policy == "activity" else True
+        if self.policy != "activity":
+            return True
+        return bool(self.scheduler.detector.active or self.scheduler.hold)
 
     def on_compressed(self, pts_ns: int, size: int, is_key: bool, origin: str = "parser") -> None:
         with self.lock:
@@ -129,9 +133,12 @@ class SourceState:
                 self.counts["skipped"] += 1
             return infer
 
-    def on_processed(self) -> None:
+    def on_processed(self, tracking: bool = False) -> None:
+        """A frame came out of the tracker. tracking: someone is tracked in it, which keeps the camera awake:
+        people standing still barely change the bitstream, and motion alone would let their camera sleep."""
         with self.lock:
             self.counts["processed"] += 1
+            self.scheduler.hold = tracking
 
     def on_reconnect(self) -> None:
         with self.lock:

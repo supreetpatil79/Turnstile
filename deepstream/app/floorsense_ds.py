@@ -149,22 +149,24 @@ def analytics_probe(pad, info, ctx):
     while l_frame is not None:
         fm = pyds.NvDsFrameMeta.cast(l_frame.data)
         cam = cams[fm.source_id]
-        states[fm.source_id].on_processed()
         if fm.ntp_timestamp:
             metrics.latency_ms.append(max(0.0, (now - fm.ntp_timestamp / 1e9) * 1000))
         l_obj = fm.obj_meta_list
         boxes = []
+        anyone_tracked = False
         while l_obj is not None:
             om = pyds.NvDsObjectMeta.cast(l_obj.data)
             if om.class_id == 0:
                 r = om.rect_params
                 tracked = om.object_id != UNTRACKED
+                anyone_tracked |= tracked
                 if tracked and proj.covers(cam):
                     hub.observe(cam, om.object_id, proj.foot_to_floor(cam, r.left, r.top, r.width, r.height), now)
                 if box_log is not None:
                     oid = int(om.object_id) if tracked else -1
                     boxes.append((oid, r.left, r.top, r.width, r.height, om.confidence))
             l_obj = l_obj.next
+        states[fm.source_id].on_processed(tracking=anyone_tracked)
         if box_log is not None:
             box_log.write(cam, fm.buf_pts, boxes)
         l_user = fm.frame_user_meta_list
