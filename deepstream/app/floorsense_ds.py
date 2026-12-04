@@ -31,6 +31,7 @@ from prometheus_client.core import REGISTRY, CounterMetricFamily, GaugeMetricFam
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from deepstream.app.logic import (  # noqa: E402
+    BoxLog,
     FloorProjector,
     SourceState,
     TrackHub,
@@ -138,7 +139,7 @@ def analytics_probe(pad, info, ctx):
     buf = info.get_buffer()
     if buf is None:
         return Gst.PadProbeReturn.OK
-    states, cams, proj, hub, metrics = ctx
+    states, cams, proj, hub, metrics, box_log = ctx
     now = time.time()
     metrics.last_batch = now
     batch = pyds.gst_buffer_get_nvds_batch_meta(hash(buf))
@@ -151,12 +152,20 @@ def analytics_probe(pad, info, ctx):
         if fm.ntp_timestamp:
             metrics.latency_ms.append(max(0.0, (now - fm.ntp_timestamp / 1e9) * 1000))
         l_obj = fm.obj_meta_list
+        boxes = []
         while l_obj is not None:
             om = pyds.NvDsObjectMeta.cast(l_obj.data)
-            if om.class_id == 0 and om.object_id != UNTRACKED and proj.covers(cam):
+            if om.class_id == 0:
                 r = om.rect_params
-                hub.observe(cam, om.object_id, proj.foot_to_floor(cam, r.left, r.top, r.width, r.height), now)
+                tracked = om.object_id != UNTRACKED
+                if tracked and proj.covers(cam):
+                    hub.observe(cam, om.object_id, proj.foot_to_floor(cam, r.left, r.top, r.width, r.height), now)
+                if box_log is not None:
+                    oid = int(om.object_id) if tracked else -1
+                    boxes.append((oid, r.left, r.top, r.width, r.height, om.confidence))
             l_obj = l_obj.next
+        if box_log is not None:
+            box_log.write(cam, fm.buf_pts, boxes)
         l_user = fm.frame_user_meta_list
         while l_user is not None:
             um = pyds.NvDsUserMeta.cast(l_user.data)
@@ -171,7 +180,7 @@ def analytics_probe(pad, info, ctx):
     return Gst.PadProbeReturn.OK
 
 
-def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: Metrics):
+def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: Metrics, box_log: BoxLog | None):
     cams = [c["id"] for c in site["cameras"]]
     w, h = site["cameras"][0]["image_size"]
     n = len(cams)
@@ -235,7 +244,7 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
     tracker.link(analytics)
     analytics.link(sink)
     analytics.get_static_pad("src").add_probe(
-        Gst.PadProbeType.BUFFER, analytics_probe, (states, cams, FloorProjector(site), hub, metrics)
+        Gst.PadProbeType.BUFFER, analytics_probe, (states, cams, FloorProjector(site), hub, metrics, box_log)
     )
     return pipeline
 
@@ -252,6 +261,7 @@ def main() -> None:
     ap.add_argument("--reports", default="reports.jsonl", help="15-minute reports, one JSON per line")
     ap.add_argument("--mqtt", help="host:port to also publish reports to (topic floorsense/<site>/reports)")
     ap.add_argument("--track-log", help="fused tracks as JSON lines, for scoring against ground truth")
+    ap.add_argument("--box-log", help="per-camera boxes and track ids per processed frame, JSON lines (MOT scoring)")
     ap.add_argument("--report-s", type=float, help="report interval override in seconds")
     ap.add_argument(
         "--stall-s", type=float, default=30.0, help="exit (and let the supervisor restart) if no batch for this long"
@@ -298,7 +308,8 @@ def main() -> None:
     start_http_server(args.metrics_port)
 
     Gst.init(None)
-    pipeline = build(site, args, states, hub, metrics)
+    box_log = BoxLog(Path(args.box_log), site.get("fps", 25)) if args.box_log else None
+    pipeline = build(site, args, states, hub, metrics, box_log)
     loop = GLib.MainLoop()
 
     def on_bus(_bus, msg):
@@ -332,6 +343,8 @@ def main() -> None:
         loop.run()
     finally:
         pipeline.set_state(Gst.State.NULL)
+        if box_log is not None:
+            box_log.close()
     stalled = metrics.last_batch is not None and time.time() - metrics.last_batch > args.stall_s
     sys.exit(1 if stalled else 0)
 

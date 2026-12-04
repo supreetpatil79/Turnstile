@@ -1,6 +1,8 @@
+import json
+
 import numpy as np
 
-from deepstream.app.logic import NS, FloorProjector, SourceState, TrackHub, compressed_origin, process_threads
+from deepstream.app.logic import NS, BoxLog, FloorProjector, SourceState, TrackHub, compressed_origin, process_threads
 from turnstile.sched.activity import ActivityDetector, CameraScheduler, calibrate_empty
 from turnstile.site import analytics_config, clip_polygon, export_site
 from turnstile.world.layout import mall_atrium
@@ -188,6 +190,18 @@ def test_one_parser_gives_one_count_per_frame_and_no_false_losses():
         s.on_compressed(k * NS // 25, 1000, k % 25 == 0, "parser")
     assert s.counts["received"] == 50
     assert s.counts["lost_upstream"] == 0
+
+
+def test_box_log_numbers_frames_from_pts_not_from_the_muxer(tmp_path):
+    log = BoxLog(tmp_path / "boxes.jsonl", fps=30)
+    # stride 5: the scheduler passes source frames 1, 6, 11 (pts 0, 5/30 s, 10/30 s); the muxer saw 3 frames
+    for k in (0, 5, 10):
+        log.write("cam01", k * NS // 30, [(7, 10.04, 20.0, 30.0, 60.0, 0.91234), (-1, 0, 0, 5, 5, 0.3)])
+    log.close()
+    rows = [json.loads(line) for line in (tmp_path / "boxes.jsonl").read_text().splitlines()]
+    assert [r["frame"] for r in rows] == [1, 6, 11]
+    assert rows[0]["objs"][0] == [7, 10.0, 20.0, 30.0, 60.0, 0.912]
+    assert rows[0]["objs"][1][0] == -1  # detected but not (yet) tracked
 
 
 def test_clip_polygon():

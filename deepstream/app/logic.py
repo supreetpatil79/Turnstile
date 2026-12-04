@@ -144,6 +144,30 @@ class FloorProjector:
         return h[:2] / h[2]
 
 
+class BoxLog:
+    """Per-camera detector and tracker output, one JSON line per processed frame, for scoring against
+    image-space ground truth such as MOT17.
+
+    The frame number comes from the PTS, not nvstreammux's frame_num: frames the scheduler drops never
+    reach the muxer, so frame_num counts processed frames only and drifts from the source's numbering.
+    """
+
+    def __init__(self, path: Path, fps: float):
+        self.f = path.open("a", buffering=1)  # line-buffered: a killed run keeps every frame written so far
+        self.fps = fps
+
+    def frame_index(self, pts_ns: int) -> int:
+        return round(pts_ns * self.fps / NS) + 1  # MOT numbering starts at 1
+
+    def write(self, cam: str, pts_ns: int, objs: list[tuple[int, float, float, float, float, float]]) -> None:
+        """objs: (track id or -1, left, top, width, height, detector confidence)."""
+        rows = [[oid, round(x, 1), round(y, 1), round(w, 1), round(h, 1), round(c, 3)] for oid, x, y, w, h, c in objs]
+        self.f.write(json.dumps({"cam": cam, "frame": self.frame_index(pts_ns), "pts": pts_ns, "objs": rows}) + "\n")
+
+    def close(self) -> None:
+        self.f.close()
+
+
 _UNIT = np.ones(32) / np.sqrt(32)  # position-only fusion: every track gets the same "appearance"
 
 
