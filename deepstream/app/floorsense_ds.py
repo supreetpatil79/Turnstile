@@ -146,7 +146,7 @@ def analytics_probe(pad, info, ctx):
         l_obj = fm.obj_meta_list
         while l_obj is not None:
             om = pyds.NvDsObjectMeta.cast(l_obj.data)
-            if om.class_id == 0 and om.object_id != UNTRACKED:
+            if om.class_id == 0 and om.object_id != UNTRACKED and proj.covers(cam):
                 r = om.rect_params
                 hub.observe(cam, om.object_id, proj.foot_to_floor(cam, r.left, r.top, r.width, r.height), now)
             l_obj = l_obj.next

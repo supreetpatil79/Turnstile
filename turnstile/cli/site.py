@@ -22,7 +22,17 @@ def cmd_site_export(args: argparse.Namespace) -> None:
         urls = {c.name: f"file://{video / (c.name + '.mp4')}" for c in layout.cameras}
     else:
         urls = {c.name: f"rtsp://{args.host}:{args.port}/{c.name}_sub" for c in layout.cameras}
-    site = export_site(layout, urls)
+    extra = {}
+    if args.cams is not None:
+        if args.from_render:
+            raise SystemExit("--cams is for live cameras (the relay); a render has exactly its own cameras")
+        if args.cams < len(layout.cameras):
+            raise SystemExit(f"--cams must be at least the building's {len(layout.cameras)} cameras")
+        extra = {
+            f"cam{i:02d}": f"rtsp://{args.host}:{args.port}/cam{i:02d}_sub"
+            for i in range(len(layout.cameras) + 1, args.cams + 1)
+        }
+    site = export_site(layout, urls, load_only=extra)
     if args.from_render:
         from ..sched.activity import calibrate_empty
 
@@ -104,6 +114,11 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--port", type=int, default=9554, help="9554 = through the fault relay, 8554 = recorder direct")
     p.add_argument("--from-render", help="rendered clips (schedule-eval video dir) as file:// sources")
     p.add_argument("--path-prefix", help="where the rendered clips are mounted in the container, e.g. /media/world")
+    p.add_argument(
+        "--cams",
+        type=int,
+        help="total cameras on the relay; those past the building's own are load-only (no floor geometry)",
+    )
     p.set_defaults(fn=cmd_site_export)
 
     p = sub.add_parser("grab", help="save one frame from a camera")

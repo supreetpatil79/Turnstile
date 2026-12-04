@@ -23,8 +23,15 @@ def _scaled_floor_to_image(cam, size: tuple[int, int]) -> np.ndarray:
 
 
 def export_site(
-    layout: Layout, url_for: dict[str, str], size: tuple[int, int] = (640, 360), name: str = "synthetic-atrium"
+    layout: Layout,
+    url_for: dict[str, str],
+    size: tuple[int, int] = (640, 360),
+    name: str = "synthetic-atrium",
+    load_only: dict[str, str] | None = None,
 ) -> dict:
+    """`load_only` adds cameras with no floor geometry ("image_to_floor": null): the pipeline decodes,
+    detects and tracks them like any other, but they never reach floor fusion or the door counts. It is
+    how a scale test runs more cameras than the synthetic building has."""
     cams = []
     for cam in layout.cameras:
         f2i = _scaled_floor_to_image(cam, size)
@@ -37,6 +44,8 @@ def export_site(
                 "position": [cam.x, cam.y],
             }
         )
+    for cam_id, url in (load_only or {}).items():
+        cams.append({"id": cam_id, "url": url, "image_size": list(size), "image_to_floor": None})
     return {
         "site": name,
         "fps": 25,
@@ -136,6 +145,8 @@ def analytics_config(site: dict) -> str:
         "",
     ]
     for idx, cam in enumerate(site["cameras"]):
+        if cam.get("image_to_floor") is None:
+            continue  # load-only camera: no floor geometry to project
         size = cam["image_size"]
         H_f2i = np.linalg.inv(np.array(cam["image_to_floor"]))
         lines = []

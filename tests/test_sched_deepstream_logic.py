@@ -151,6 +151,19 @@ def test_analytics_config_has_door_lines_and_queue():
     assert "[roi-filtering-stream-3]" in cfg
 
 
+def test_load_only_cameras_are_tracked_but_never_projected():
+    layout = mall_atrium()
+    urls = {c.name: f"rtsp://x/{c.name}_sub" for c in layout.cameras}
+    site = export_site(layout, urls, load_only={"cam10": "rtsp://x/cam10_sub"})
+    assert [c["id"] for c in site["cameras"]][-1] == "cam10"
+    proj = FloorProjector(site)
+    assert proj.covers("cam01")
+    assert not proj.covers("cam10")
+    cfg = analytics_config(site)
+    assert "stream-9]" not in cfg  # cam10 is stream 9: no door lines or queue for it
+    assert "[line-crossing-stream-0]" in cfg
+
+
 def test_process_threads_reads_os_threads(tmp_path):
     status = tmp_path / "status"
     status.write_text("Name:\tpython3\nThreads:\t57\nVmRSS:\t1000 kB\n")

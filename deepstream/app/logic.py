@@ -105,7 +105,15 @@ class SourceState:
 
 class FloorProjector:
     def __init__(self, site: dict):
-        self.H = {c["id"]: np.array(c["image_to_floor"], dtype=float) for c in site["cameras"]}
+        # load-only cameras (no image_to_floor) are detected and tracked but never projected
+        self.H = {
+            c["id"]: np.array(c["image_to_floor"], dtype=float)
+            for c in site["cameras"]
+            if c.get("image_to_floor") is not None
+        }
+
+    def covers(self, cam: str) -> bool:
+        return cam in self.H
 
     def foot_to_floor(self, cam: str, left: float, top: float, width: float, height: float) -> np.ndarray:
         h = self.H[cam] @ np.array([left + width / 2, top + height, 1.0])
