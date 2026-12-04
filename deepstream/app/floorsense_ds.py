@@ -217,7 +217,8 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
             }.items():
                 src.set_property(k, v)
         else:
-            src.set_property("file-loop", True)
+            # replayed footage loops like a camera; a scoring run plays each file once and ends at EOS
+            src.set_property("file-loop", not args.play_once)
         src.connect("pad-added", on_pad_added, mux, i)
         src.connect("deep-element-added", on_deep_element, (states[i], cam["url"].startswith("rtsp://")))
         pipeline.add(src)
@@ -235,7 +236,9 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
     analytics_path.write_text(analytics_config(site))
     analytics.set_property("config-file", str(analytics_path))
     sink = make("fakesink", "sink")
-    sink.set_property("sync", False)
+    # live cameras arrive at their own pace; --realtime paces file sources the same way (one frame per
+    # frame interval), so rates and GPU load mean what they would live
+    sink.set_property("sync", bool(args.realtime))
     sink.set_property("async", False)
 
     for e in (pgie, tracker, analytics, sink):
@@ -264,6 +267,8 @@ def main() -> None:
     ap.add_argument("--track-log", help="fused tracks as JSON lines, for scoring against ground truth")
     ap.add_argument("--box-log", help="per-camera boxes and track ids per processed frame, JSON lines (MOT scoring)")
     ap.add_argument("--report-s", type=float, help="report interval override in seconds")
+    ap.add_argument("--play-once", action="store_true", help="file sources: play once and exit at the end")
+    ap.add_argument("--realtime", action="store_true", help="file sources: play at their frame rate, not flat out")
     ap.add_argument(
         "--stall-s", type=float, default=30.0, help="exit (and let the supervisor restart) if no batch for this long"
     )
@@ -352,6 +357,8 @@ def main() -> None:
         loop.run()
     finally:
         pipeline.set_state(Gst.State.NULL)
+        if args.play_once:
+            hub.flush(time.time())  # the partial last window is the whole result of a file run
         if box_log is not None:
             box_log.close()
     stalled = metrics.last_batch is not None and time.time() - metrics.last_batch > args.stall_s

@@ -154,6 +154,23 @@ def test_track_hub_publishes_reports():
     assert "footfall_in" in got[0]
 
 
+def test_track_hub_flush_reports_the_open_window_once():
+    _, site = _site()
+    got = []
+    hub = TrackHub(site, report_s=1e9, publish=got.append)
+    assert hub.flush(5.0) is None  # nothing ticked yet: nothing to report
+    t = 0.0
+    for y in np.linspace(24.5, 19.0, 30):
+        hub.observe("cam01", 7, np.array([20.0, y]), t)
+        hub.tick(t)
+        t += 0.2
+    report = hub.flush(t)
+    assert report is not None
+    assert report["footfall_in_total"] == 1
+    assert got == [report]
+    assert hub.flush(t) is None  # the window was closed by the flush
+
+
 def test_analytics_config_has_door_lines_and_queue():
     _, site = _site()
     cfg = analytics_config(site)

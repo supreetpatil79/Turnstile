@@ -268,6 +268,13 @@ class TrackHub:
             self._report(t)
         return glob
 
+    def flush(self, t: float) -> dict | None:
+        """Report the open window now (end of a file run), if it has seen a tick."""
+        if self._window_start is None or t <= self._window_start:
+            return None
+        self._report(t)
+        return self.reports[-1]
+
     def _report(self, t: float) -> None:
         assert self._window_start is not None  # set by the first tick
         ins, outs = self.doors.take()
