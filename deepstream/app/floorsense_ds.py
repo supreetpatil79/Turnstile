@@ -185,6 +185,9 @@ def build(site: dict, args, states: list[SourceState], hub: TrackHub, metrics: M
     for i, cam in enumerate(site["cameras"]):
         src = make("nvurisrcbin", f"src-{cam['id']}")
         src.set_property("uri", cam["url"])
+        # the RTSP watchdog's reset carries this id to the muxer; left at its default (-1) the first
+        # reconnect segfaults the process
+        src.set_property("source-id", i)
         if cam["url"].startswith("rtsp://"):
             for k, v in {
                 "rtsp-reconnect-interval": 2,
