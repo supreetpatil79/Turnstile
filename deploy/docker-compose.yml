@@ -8,6 +8,9 @@ services:
     build: { context: .., dockerfile: deepstream/Dockerfile }
     image: floorsense-ds:local
     restart: unless-stopped          # the app exits on a stalled pipeline; this brings it back
+    # POLICY=all is the standard pipeline, activity is compute-follows-people; REPORT_S shortens reports for tests
+    command: ["--site", "/site/site.yaml", "--reports", "/data/reports.jsonl", "--mqtt", "mqtt:1883",
+              "--policy", "${POLICY:-activity}", "--report-s", "${REPORT_S:-900}"]
     deploy:
       resources:
         reservations:
