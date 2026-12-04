@@ -12,6 +12,9 @@ mkdir -p "$out"
 T=.venv/bin/turnstile
 echo "scripts/ds_soak.sh $*" > "$out/command.txt"
 python3 scripts/clock_check.py 20 | tee "$out/clock-before.txt" || { echo "VM clock is off"; exit 1; }
+# a VM restart ends the run; the same boot id at both ends shows there was none
+vm() { echo "boot_id $(cat /proc/sys/kernel/random/boot_id) booted $(uptime -s) at $(date -u '+%F %T') UTC"; }
+echo "start $(vm)" > "$out/vm.txt"
 CLIPS=()
 for s in MOT17-04 MOT17-02 MOT17-09 MOT17-03 MOT17-01 MOT17-08; do
   CLIPS+=(--clip "media/real/${s}_main.mp4" --sub-clip "media/real/${s}_sub.mp4")
@@ -27,4 +30,5 @@ echo "soak pid $soak, pipeline POLICY=$policy STRIDE=$stride, until $(date -d "+
 wait $soak
 docker compose -f deploy/docker-compose.yml logs --no-log-prefix pipeline > "$out/pipeline.log" 2>&1 || true
 python3 scripts/clock_check.py 20 | tee "$out/clock-after.txt" || true
+echo "end   $(vm)" >> "$out/vm.txt"  # a restart kills this script: no end line, no report.json
 cat "$out/report.json"
