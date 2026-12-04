@@ -137,6 +137,9 @@ class Pipeline:
         self.stop = threading.Event()
         self.pool: DecoderPool | None = None
         self.source: FrameSource
+        # the detector is loaded and warmed before any camera starts: done lazily on the first frame, model
+        # load and imports compete for the GIL with every reader thread and can take longer than the run
+        det = self._make_detector() if cfg.arch != "naive" else None
         if cfg.arch == "naive":
             from .naive import NoQueue, start_naive_readers
 
@@ -161,23 +164,35 @@ class Pipeline:
             self.source = gq
         else:
             raise ValueError(f"unknown arch {cfg.arch!r}")
-        det = self._make_detector()
+        assert det is not None
         self.workers = [Worker(i, self.source, det, self.ledger, cfg, self.stop) for i in range(cfg.workers)]
         for w in self.workers:
             w.start()
 
     def _make_detector(self) -> detect.Detector:
+        """A loaded and warmed detector: one call on a blank batch of the run's shape."""
         cfg = self.cfg
+        w, h = cfg.reader.size
+        det: detect.Detector
         if cfg.detector == "trt":
+            import torch
+
             from ..gpu.cuda_ingest import TrtDetector
 
-            return TrtDetector(cfg.weights, imgsz=(cfg.reader.size[1], cfg.reader.size[0]))
-        return detect.build(
-            cfg.detector,
-            cost_base_ms=cfg.cost_base_ms,
-            cost_per_image_ms=cfg.cost_per_image_ms,
-            weights=cfg.weights,
-        )
+            det = TrtDetector(cfg.weights, imgsz=(h, w))
+            blank: Any = torch.zeros(3, h, w, device="cuda")
+        else:
+            import numpy as np
+
+            det = detect.build(
+                cfg.detector,
+                cost_base_ms=cfg.cost_base_ms,
+                cost_per_image_ms=cfg.cost_per_image_ms,
+                weights=cfg.weights,
+            )
+            blank = np.zeros((h, w, 3), np.uint8)
+        det([blank] * max(1, cfg.batch if cfg.arch != "naive" else 1))
+        return det
 
     def queue_depth(self) -> int:
         return self.naive_source.qsize() if self.cfg.arch == "naive" else self.source.qsize()
