@@ -139,6 +139,10 @@ class Pipeline:
         self.source: FrameSource
         # the detector is loaded and warmed before any camera starts: done lazily on the first frame, model
         # load and imports compete for the GIL with every reader thread and can take longer than the run
+        if cfg.arch == "cuda":
+            from ..gpu.cuda_ingest import share_primary_context
+
+            share_primary_context()  # before the detector warms up: NVDEC needs the context's flags
         det = self._make_detector() if cfg.arch != "naive" else None
         if cfg.arch == "naive":
             from .naive import NoQueue, start_naive_readers

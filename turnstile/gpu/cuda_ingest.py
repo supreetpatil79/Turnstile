@@ -59,6 +59,41 @@ def plane_to_tensor(plane) -> torch.Tensor:
     return torch.from_dlpack(plane.__dlpack__())
 
 
+CU_CTX_SCHED_BLOCKING_SYNC = 0x04  # the flags FFmpeg's CUDA device asks of the primary context
+
+
+def share_primary_context(device: int = 0) -> None:
+    """Make the GPU's primary context acceptable to FFmpeg's NVDEC; call before any CUDA work.
+
+    With `is_hw_owned` FFmpeg decodes on the primary context (so frames are PyTorch's without a
+    copy) and insists on CU_CTX_SCHED_BLOCKING_SYNC. If PyTorch creates that context first it does
+    so with other flags, and every camera open then fails with ENOTSUP ("Primary context already
+    active with incompatible flags"). Setting the flags up front lets the detector warm up first.
+    """
+    import ctypes
+
+    cu = ctypes.CDLL("libcuda.so.1")
+
+    def check(rc: int, what: str) -> None:
+        if rc != 0:
+            raise RuntimeError(f"{what} failed with CUDA error {rc}")
+
+    check(cu.cuInit(0), "cuInit")
+    dev = ctypes.c_int()
+    check(cu.cuDeviceGet(ctypes.byref(dev), device), "cuDeviceGet")
+    flags, active = ctypes.c_uint(), ctypes.c_int()
+    check(cu.cuDevicePrimaryCtxGetState(dev, ctypes.byref(flags), ctypes.byref(active)), "cuDevicePrimaryCtxGetState")
+    if flags.value == CU_CTX_SCHED_BLOCKING_SYNC:
+        return
+    if active.value:
+        raise RuntimeError(
+            f"the CUDA primary context is already active with flags {flags.value:#x}; "
+            "call share_primary_context() before PyTorch or anything else touches the GPU"
+        )
+    set_flags = getattr(cu, "cuDevicePrimaryCtxSetFlags_v2", None) or cu.cuDevicePrimaryCtxSetFlags
+    check(set_flags(dev, CU_CTX_SCHED_BLOCKING_SYNC), "cuDevicePrimaryCtxSetFlags")
+
+
 def on_decode_stream():
     """Context manager: run GPU work on the default stream, where FFmpeg wrote the frame."""
     return torch.cuda.stream(torch.cuda.default_stream())
