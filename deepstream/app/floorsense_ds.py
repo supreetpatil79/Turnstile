@@ -36,6 +36,7 @@ from deepstream.app.logic import (  # noqa: E402
     SourceState,
     TrackHub,
     compressed_origin,
+    mux_is_live,
     process_threads,
     reconnecting_camera,
 )
@@ -127,11 +128,11 @@ def on_deep_element(_bin, sub, element, ctx: tuple[SourceState, bool]):
         element.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, decoded_probe, state)
 
 
-def on_pad_added(_src, pad, mux, idx: int):
+def on_pad_added(_src, pad, mux, idx: int, pace=None):
     caps = pad.get_current_caps() or pad.query_caps()
     if not caps.to_string().startswith("video/x-raw"):
         return
-    sink = mux.request_pad_simple(f"sink_{idx}")
+    sink = pace.get_static_pad("sink") if pace is not None else mux.request_pad_simple(f"sink_{idx}")
     if pad.link(sink) != Gst.PadLinkReturn.OK:
         log.error("could not link source %d to the muxer", idx)
 
@@ -224,7 +225,7 @@ def build(
         "batch-size": n,
         "width": w,
         "height": h,
-        "live-source": 1,
+        "live-source": int(mux_is_live([c["url"] for c in site["cameras"]])),
         "attach-sys-ts": True,
         "batched-push-timeout": int(1e6 / site.get("fps", 25)),
     }.items():
@@ -251,7 +252,17 @@ def build(
         else:
             # replayed footage loops like a camera; a scoring run plays each file once and ends at EOS
             src.set_property("file-loop", not args.play_once)
-        src.connect("pad-added", on_pad_added, mux, i)
+        pace = None
+        if args.realtime:
+            # --realtime: hold each source's frames to their own timestamps before the muxer. Pacing at the
+            # sink does not work: nvstreammux stamps each batch one frame interval after the last, so with
+            # the scheduler dropping 4 of 5 frames upstream, files played 5x too fast (measured: 1,158
+            # frames/s from 9 cameras at stride 5; 231 at stride 1, against 225 real time)
+            pace = make("identity", f"pace-{cam['id']}")
+            pace.set_property("sync", True)
+            pipeline.add(pace)
+            pace.get_static_pad("src").link(mux.request_pad_simple(f"sink_{i}"))
+        src.connect("pad-added", on_pad_added, mux, i, pace)
         src.connect("deep-element-added", on_deep_element, (states[i], cam["url"].startswith("rtsp://")))
         pipeline.add(src)
 
@@ -268,9 +279,8 @@ def build(
     analytics_path.write_text(analytics_config(site))
     analytics.set_property("config-file", str(analytics_path))
     sink = make("fakesink", "sink")
-    # live cameras arrive at their own pace; --realtime paces file sources the same way (one frame per
-    # frame interval), so rates and GPU load mean what they would live
-    sink.set_property("sync", bool(args.realtime))
+    # live cameras arrive at their own pace; --realtime paces file sources before the muxer (above)
+    sink.set_property("sync", False)
     sink.set_property("async", False)
 
     for e in (pgie, tracker, analytics, sink):

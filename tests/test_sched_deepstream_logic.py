@@ -9,6 +9,7 @@ from deepstream.app.logic import (
     SourceState,
     TrackHub,
     compressed_origin,
+    mux_is_live,
     process_threads,
     reconnecting_camera,
 )
@@ -280,3 +281,9 @@ def test_a_tracked_person_keeps_an_idle_camera_awake():
     assert s.active
     s.on_processed(tracking=False)  # they left
     assert gop_through_detector(300) == 1
+
+
+def test_the_muxer_is_live_for_cameras_and_not_for_files():
+    assert mux_is_live(["rtsp://relay:9554/cam01_sub", "rtsp://relay:9554/cam02_sub"])
+    assert not mux_is_live(["file:///media/world/cam01.mp4", "file:///media/world/cam02.mp4"])
+    assert mux_is_live(["file:///media/world/cam01.mp4", "rtsp://relay:9554/cam02_sub"])  # any camera: live

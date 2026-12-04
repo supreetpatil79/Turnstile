@@ -61,6 +61,15 @@ def compressed_origin(factory: str, parent_factory: str, is_rtsp: bool) -> str |
     return None
 
 
+def mux_is_live(urls: list[str]) -> bool:
+    """nvstreammux's live-source: on for cameras, off when every source is a file.
+
+    live-source tells the muxer its inputs are live feeds; replayed files are not. It does not pace them:
+    `--realtime` does that per source before the muxer (floorsense_ds.build).
+    """
+    return not all(u.startswith("file://") for u in urls)
+
+
 # nvurisrcbin (DeepStream 7.1) posts this as a bus WARNING from the bin each time its RTSP watchdog resets the
 # source: "No data from source since last %u sec. Trying reconnection". It is the only reconnect signal.
 RECONNECT_WARNING = "Trying reconnection"
