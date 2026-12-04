@@ -34,9 +34,16 @@ PATH_RE = re.compile(rb"rtsp://[^/\s]+/([^\s/?]+)")
 
 class Relay:
     def __init__(
-        self, listen_port: int, upstream: tuple[str, int], schedule: list[dict], events_path: Path | None = None
+        self,
+        listen_port: int,
+        upstream: tuple[str, int],
+        schedule: list[dict],
+        events_path: Path | None = None,
+        bind: str = "127.0.0.1",
     ):
+        """`bind`: 0.0.0.0 when the pipeline is not on this host's loopback (a container, another box)."""
         self.listen_port = listen_port
+        self.bind = bind
         self.upstream = upstream
         self.schedule = schedule
         self.events_path = events_path
@@ -120,9 +127,11 @@ class Relay:
             self.conns[cam].difference_update((cw, uw))
 
     async def serve(self) -> None:
-        server = await asyncio.start_server(self._handle, "127.0.0.1", self.listen_port)
+        server = await asyncio.start_server(self._handle, self.bind, self.listen_port)
         self.t0 = time.monotonic()
-        log.info("relay :%d -> %s:%d, %d scheduled faults", self.listen_port, *self.upstream, len(self.schedule))
+        log.info(
+            "relay %s:%d -> %s:%d, %d scheduled faults", self.bind, self.listen_port, *self.upstream, len(self.schedule)
+        )
         async with server:
             await asyncio.gather(server.serve_forever(), self._run_schedule())
 

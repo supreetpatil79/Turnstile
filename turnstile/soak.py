@@ -189,7 +189,12 @@ def soak(
 
     stop = threading.Event()
     relay = Relay(
-        relay_port, ("127.0.0.1", building.rtsp_port), [s for s in schedule if s["fault"] != "reboot"], events
+        relay_port,
+        ("127.0.0.1", building.rtsp_port),
+        [s for s in schedule if s["fault"] != "reboot"],
+        events,
+        # an external pipeline (DeepStream in a container) reaches the relay from outside loopback
+        bind="0.0.0.0" if external_metrics else "127.0.0.1",
     )
     threading.Thread(target=lambda: asyncio.run(relay.serve()), name="relay", daemon=True).start()
     time.sleep(0.5)

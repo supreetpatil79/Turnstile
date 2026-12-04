@@ -18,6 +18,7 @@ services:
       - ${MEDIA_DIR:-../results/schedule-busy/video}:/media/world:ro   # rendered test footage (optional)
       - pipeline-data:/data
     ports: ["9108:9108"]
+    extra_hosts: ["host.docker.internal:host-gateway"]   # the fault relay on the host (site-export --host)
     depends_on: [mqtt]
 
   mqtt:

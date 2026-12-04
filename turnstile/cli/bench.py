@@ -55,7 +55,8 @@ def cmd_building(args: argparse.Namespace) -> None:
 def cmd_relay(args: argparse.Namespace) -> None:
     schedule = load_schedule(Path(args.schedule) if args.schedule else None)
     events = Path(args.events) if args.events else None
-    asyncio.run(Relay(args.listen, (args.upstream_host, args.upstream_port), schedule, events).serve())
+    relay = Relay(args.listen, (args.upstream_host, args.upstream_port), schedule, events, bind=args.bind)
+    asyncio.run(relay.serve())
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -154,6 +155,7 @@ def register(sub: argparse._SubParsersAction) -> None:
 
     p = sub.add_parser("relay", help="fault-injecting RTSP relay in front of the recorder")
     p.add_argument("--listen", type=int, default=9554)
+    p.add_argument("--bind", default="127.0.0.1", help="0.0.0.0 to serve a pipeline in a container or on another box")
     p.add_argument("--upstream-host", default="127.0.0.1")
     p.add_argument("--upstream-port", type=int, default=8554)
     p.add_argument("--schedule", help="JSON fault schedule")
