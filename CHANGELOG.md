@@ -11,6 +11,7 @@
 - Fixed in the DeepStream ledger: on a congested link the parser hands over frames without a timestamp and the jitter buffer stamps the rest by arrival; those frames were not counted as received and their gaps were counted as lost (a camera throttled to 0.3 Mbit/s for 60 s: 1,167 counted lost where 541 were missing). Holes now wait 10 s for late frames. `--packet-log`, `scripts/ds_ledger_probe.sh` and `scripts/ledger_check.py` check the ledger against every buffer.
 - Fixed in the DeepStream app: memory grew 330 MB an hour because the live fusion kept every identity's history and closed track.
 - Soak: `scripts/ds_soak.sh` removes a leftover pipeline before sampling, takes `MEAN_GAP` and `DROP_ON_LATENCY`; a fault is charged with loss up to 25 s after it ends, to cover the ledger's late confirmation. Results of the 1-hour soaks in docs/findings.md section 8.6.
+- Fixed in the DeepStream app: a wall-clock step read as latency (the host's time service stepped the clock 9.4 s under a soak, which recorded a p99 of 9,496 ms). Latency samples are left out for 5 s after a step, and steps are exported as `turnstile_clock_steps`.
 - Fixed in the GPU path: PyAV's read timeout held the GIL on every socket read; NVDEC failed when torch created the CUDA context first.
 
 ## 0.3.0

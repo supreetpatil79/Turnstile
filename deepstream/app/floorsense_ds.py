@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from deepstream.app.logic import (  # noqa: E402
     BoxLog,
     FloorProjector,
+    LatencyMeter,
     PacketLog,
     SourceState,
     TrackHub,
@@ -64,7 +65,7 @@ class Metrics:
         self.states, self.hub = states, hub
         self.started = time.time()
         self.last_batch: float | None = None  # armed by the first batch: engine builds can take minutes
-        self.latency_ms: list[float] = []
+        self.latency = LatencyMeter()
         self.ds_line_counts: dict[tuple[str, str], int] = {}
 
     def collect(self):
@@ -86,10 +87,14 @@ class Metrics:
         threads = GaugeMetricFamily("process_threads", "OS threads in the pipeline process.")
         threads.add_metric([], process_threads())
         yield threads
-        lat = sorted(self.latency_ms[-2000:])
-        p99 = GaugeMetricFamily("turnstile_latency_p99_ms", "Mux-to-analytics latency, p99.")
-        p99.add_metric([], lat[int(0.99 * (len(lat) - 1))] if lat else 0.0)
+        p99 = GaugeMetricFamily("turnstile_latency_p99_ms", "Mux-to-analytics latency, p99 of the last 2000 frames.")
+        p99.add_metric([], self.latency.p99())
         yield p99
+        steps = CounterMetricFamily(
+            "turnstile_clock_steps", "Wall-clock steps seen; latency is not sampled for 5 s after one."
+        )
+        steps.add_metric([], self.latency.clock_steps)
+        yield steps
         ff = CounterMetricFamily("turnstile_footfall_in", "Fused footfall in, per door.", labels=["door"])
         for door, n in self.hub.doors.ins.items():
             ff.add_metric([door], n)
@@ -155,7 +160,7 @@ def analytics_probe(pad, info, ctx):
     if buf is None:
         return Gst.PadProbeReturn.OK
     states, cams, proj, hub, metrics, box_log = ctx
-    now = time.time()
+    now, mono = time.time(), time.monotonic()
     metrics.last_batch = now
     batch = pyds.gst_buffer_get_nvds_batch_meta(hash(buf))
     l_frame = batch.frame_meta_list
@@ -164,7 +169,7 @@ def analytics_probe(pad, info, ctx):
         fm = pyds.NvDsFrameMeta.cast(l_frame.data)
         cam = cams[fm.source_id]
         if fm.ntp_timestamp:
-            metrics.latency_ms.append(max(0.0, (now - fm.ntp_timestamp / 1e9) * 1000))
+            metrics.latency.add(fm.ntp_timestamp, now, mono)
         l_obj = fm.obj_meta_list
         boxes = []
         anyone_tracked = False
@@ -192,8 +197,6 @@ def analytics_probe(pad, info, ctx):
                     metrics.ds_line_counts[(cam, line)] = n
             l_user = l_user.next
         l_frame = l_frame.next
-    if len(metrics.latency_ms) > 10000:
-        del metrics.latency_ms[:5000]
     return Gst.PadProbeReturn.OK
 
 

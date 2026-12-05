@@ -1,6 +1,7 @@
 """Everything the DeepStream probes decide, with no GStreamer in sight (so it is unit-tested on any machine).
 
 SourceState    one camera: frame accounting (the ledger) + the bitstream activity scheduler
+LatencyMeter   mux-to-analytics latency, safe against wall-clock steps
 FloorProjector bbox foot point -> floor metres, per camera
 TrackHub       per-camera tracker outputs -> cross-camera fusion -> door counts, queue, reports
 """
@@ -10,7 +11,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
@@ -245,6 +246,43 @@ class PacketLog:
 
     def close(self) -> None:
         self.f.close()
+
+
+class LatencyMeter:
+    """Mux-to-analytics latency: nvstreammux stamps each frame with the wall clock as it enters the muxer
+    (`ntp_timestamp`, attach-sys-ts), and the analytics probe reads the wall clock again.
+
+    A step in the wall clock between the two reads would count as latency. On 5 December the host's time
+    service stepped the clock 9.4 s forward (it had resumed from hibernation that far behind), the VM's clock
+    followed, and a soak recorded a p99 of 9,496 ms from a pipeline that was running normally. The meter
+    watches wall minus monotonic time, counts every step larger than STEP_S, and leaves out the frames of the
+    next HOLD_S, which may carry a stamp from before the step."""
+
+    STEP_S: ClassVar[float] = 0.05  # NTP slews by at most 0.5 ms a second; only a step moves this much
+    HOLD_S: ClassVar[float] = 5.0  # longer than any frame stays in the pipeline, late frames included
+    KEEP: ClassVar[int] = 2000
+
+    def __init__(self) -> None:
+        self.samples_ms: deque[float] = deque(maxlen=self.KEEP)
+        self.clock_steps = 0
+        self.held = 0  # frames left out after a step
+        self._offset: float | None = None
+        self._hold_until = float("-inf")
+
+    def add(self, stamp_ns: int, wall: float, mono: float) -> None:
+        offset = wall - mono
+        if self._offset is not None and abs(offset - self._offset) > self.STEP_S:
+            self.clock_steps += 1
+            self._hold_until = mono + self.HOLD_S
+        self._offset = offset
+        if mono < self._hold_until:
+            self.held += 1
+            return
+        self.samples_ms.append(max(0.0, (wall - stamp_ns / NS) * 1000))
+
+    def p99(self) -> float:
+        lat = sorted(self.samples_ms)
+        return lat[int(0.99 * (len(lat) - 1))] if lat else 0.0
 
 
 class FloorProjector:

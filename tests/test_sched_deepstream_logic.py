@@ -6,6 +6,7 @@ from deepstream.app.logic import (
     NS,
     BoxLog,
     FloorProjector,
+    LatencyMeter,
     SourceState,
     TrackHub,
     compressed_origin,
@@ -389,3 +390,46 @@ def test_track_hub_state_stays_bounded_over_many_people():
     assert all(not g.history for g in hub.fusion.active.values())
     assert len(hub.fusion.alias) <= 2
     assert len(hub.doors.side) <= 4
+
+
+def _feed(meter: LatencyMeter, seconds: float, mono: float, offset: float, lat_s: float, fps: float = 750.0) -> float:
+    """Frames through the pipeline at `fps`, each lat_s from muxer to analytics, on a clock that reads
+    `offset` ahead of monotonic time; returns monotonic time at the end."""
+    for _ in range(int(seconds * fps)):
+        mono += 1 / fps
+        wall = mono + offset
+        meter.add(int((wall - lat_s) * NS), wall, mono)
+    return mono
+
+
+def test_a_wall_clock_step_does_not_read_as_latency():
+    # the host's time service stepped the clock 9.4 s forward under a soak, and frames stamped by the muxer
+    # before the step were measured after it: one window read a p99 of 9,496 ms
+    m = LatencyMeter()
+    offset = 1.7964e9
+    mono = _feed(m, 4.0, 1000.0, offset, 0.03)
+    for _ in range(25):  # in flight across the step
+        mono += 1 / 750
+        m.add(int((mono + offset - 0.03) * NS), mono + offset + 9.446, mono)
+    mono = _feed(m, 1.0, mono, offset + 9.446, 0.03)
+    # unguarded, those 25 frames are 1.25% of the last 2000 and the p99 reads 9,476 ms
+    assert 29 < m.p99() < 31
+    assert m.clock_steps == 1
+    _feed(m, 8.0, mono, offset + 9.446, 0.03)
+    assert 25 <= m.held <= 5.0 * 750 + 25
+    assert 29 < m.p99() < 31
+    assert len(m.samples_ms) == m.KEEP  # measuring again after the hold
+
+
+def test_a_backward_clock_step_is_counted_and_slewing_is_not_a_step():
+    m = LatencyMeter()
+    mono = _feed(m, 1.0, 50.0, 1.0e9, 0.05)
+    mono = _feed(m, 1.0, mono, 1.0e9 - 2.0, 0.05)
+    assert m.clock_steps == 1
+    # NTP slewing moves the clock at most 0.5 ms a second: never a step, nothing held
+    s = LatencyMeter()
+    for k in range(20):
+        mono = _feed(s, 1.0, mono, 1.0e9 + 0.0005 * k, 0.05)
+    assert s.clock_steps == 0
+    assert s.held == 0
+    assert 49 < s.p99() < 51
