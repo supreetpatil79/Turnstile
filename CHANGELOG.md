@@ -13,6 +13,7 @@
 - Soak: `scripts/ds_soak.sh` removes a leftover pipeline before sampling, takes `MEAN_GAP` and `DROP_ON_LATENCY`; a fault is charged with loss up to 25 s after it ends, to cover the ledger's late confirmation. Results of the 1-hour soaks in docs/findings.md section 8.6.
 - Fixed in the DeepStream app: a wall-clock step read as latency (the host's time service stepped the clock 9.4 s under a soak, which recorded a p99 of 9,496 ms). Latency samples are left out for 5 s after a step, and steps are exported as `turnstile_clock_steps`.
 - Fixed in the DeepStream ledger: a frame stamped early, with a number already seen, left the hole it belonged to open, and the hole was counted as lost (an untouched camera, every frame received, counted 13 lost in 10 minutes). It now fills that hole if it opens within 10 s. `CAMS=30 scripts/ds_ledger_probe.sh` traces the soak's 30 cameras.
+- WILDTRACK: `scripts/wildtrack_eval.py` scores per-view detection and the tracker and cross-camera fusion on its 7 calibrated views against the floor ground truth, with YOLO11n and with the annotated boxes; `scripts/wildtrack_unzip.py` unpacks the archive, whose offsets wrap past 4 GiB.
 - Fixed in the GPU path: PyAV's read timeout held the GIL on every socket read; NVDEC failed when torch created the CUDA context first.
 
 ## 0.3.0
