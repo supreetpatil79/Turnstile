@@ -12,6 +12,7 @@ from deepstream.app.logic import (
     mux_is_live,
     process_threads,
     reconnecting_camera,
+    rtsp_source_props,
 )
 from turnstile.sched.activity import ActivityDetector, CameraScheduler, calibrate_empty
 from turnstile.site import analytics_config, clip_polygon, export_site
@@ -287,6 +288,16 @@ def test_the_muxer_is_live_for_cameras_and_not_for_files():
     assert mux_is_live(["rtsp://relay:9554/cam01_sub", "rtsp://relay:9554/cam02_sub"])
     assert not mux_is_live(["file:///media/world/cam01.mp4", "file:///media/world/cam02.mp4"])
     assert mux_is_live(["file:///media/world/cam01.mp4", "rtsp://relay:9554/cam02_sub"])  # any camera: live
+
+
+def test_cameras_keep_late_packets_instead_of_dropping_them():
+    # nvurisrcbin drops what a stall leaves in the jitter buffer unless told not to; one camera reconnecting
+    # then cost every other camera frames
+    props = rtsp_source_props()
+    assert props["drop-on-latency"] is False
+    assert props["select-rtp-protocol"] == 4  # TCP: the relay carries one connection per camera
+    assert props["rtsp-reconnect-interval"] * 1000 > 2 * props["latency"]
+    assert rtsp_source_props(drop_on_latency=True)["drop-on-latency"] is True
 
 
 def test_track_hub_state_stays_bounded_over_many_people():

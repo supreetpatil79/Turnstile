@@ -7,6 +7,7 @@
 - DeepStream app: `--play-once`, `--realtime` (paced per camera before the muxer), `--box-log` and `--det-log` for scoring file runs; RTSP reconnects counted; a camera held awake while its tracker holds someone.
 - Fixed in the DeepStream app: engine rebuilt on every start, segfault on the first RTSP reconnect, libproxy abort with 30 cameras, every RTSP frame counted twice, a 2 s RTSP watchdog.
 - MOT17 accuracy of the DeepStream pipeline with TrackEval (`scripts/mot17_prepare.py`, `mot17_run.sh`, `mot_score.py`).
+- Fixed in the DeepStream app: one camera reconnecting cost every other camera frames, because nvurisrcbin drops what a pipeline stall leaves in the jitter buffer (`drop-on-latency` is now off; `--drop-on-latency 1` restores it for A/B runs).
 - Fixed in the GPU path: PyAV's read timeout held the GIL on every socket read; NVDEC failed when torch created the CUDA context first.
 
 ## 0.3.0

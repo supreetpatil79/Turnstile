@@ -39,6 +39,7 @@ from deepstream.app.logic import (  # noqa: E402
     mux_is_live,
     process_threads,
     reconnecting_camera,
+    rtsp_source_props,
 )
 from turnstile.site import analytics_config, load_site  # noqa: E402
 
@@ -239,15 +240,7 @@ def build(
         # reconnect segfaults the process
         src.set_property("source-id", i)
         if cam["url"].startswith("rtsp://"):
-            for k, v in {
-                # seconds without data before nvurisrcbin reconnects: must exceed the GOP (first data after a
-                # reconnect waits for a keyframe) and the start-up of all sessions, or a camera can loop on
-                # reconnects; 2 s left one of 30 cameras resetting forever
-                "rtsp-reconnect-interval": 10,
-                "rtsp-reconnect-attempts": -1,
-                "latency": 200,
-                "select-rtp-protocol": 4,
-            }.items():
+            for k, v in rtsp_source_props(bool(args.drop_on_latency)).items():
                 src.set_property(k, v)
         else:
             # replayed footage loops like a camera; a scoring run plays each file once and ends at EOS
@@ -314,6 +307,13 @@ def main() -> None:
     ap.add_argument("--report-s", type=float, help="report interval override in seconds")
     ap.add_argument("--play-once", action="store_true", help="file sources: play once and exit at the end")
     ap.add_argument("--realtime", action="store_true", help="file sources: play at their frame rate, not flat out")
+    ap.add_argument(
+        "--drop-on-latency",
+        type=int,
+        choices=(0, 1),
+        default=0,
+        help="1: nvurisrcbin's default, drop what a stall holds in the jitter buffer past 200 ms (A/B only)",
+    )
     ap.add_argument(
         "--stall-s", type=float, default=30.0, help="exit (and let the supervisor restart) if no batch for this long"
     )

@@ -70,6 +70,27 @@ def mux_is_live(urls: list[str]) -> bool:
     return not all(u.startswith("file://") for u in urls)
 
 
+def rtsp_source_props(drop_on_latency: bool = False) -> dict:
+    """nvurisrcbin properties for an RTSP camera.
+
+    drop-on-latency is on by default in nvurisrcbin: a jitter buffer holding more than `latency` drops its
+    oldest packets. Any pipeline-wide stall longer than that then loses frames on every camera at once.
+    One camera reconnecting (a new RTSP session and NVDEC decoder) caused such stalls: in two 1-hour
+    soaks, the 29 other cameras each lost up to 10 frames when a rebooted camera came back. Off, a stall
+    shows up as latency (the soak's p99), not loss.
+    """
+    return {
+        # seconds without data before nvurisrcbin reconnects: must exceed the GOP (first data after a
+        # reconnect waits for a keyframe) and the start-up of all sessions, or a camera can loop on
+        # reconnects; 2 s left one of 30 cameras resetting forever
+        "rtsp-reconnect-interval": 10,
+        "rtsp-reconnect-attempts": -1,
+        "latency": 200,
+        "drop-on-latency": drop_on_latency,
+        "select-rtp-protocol": 4,  # TCP
+    }
+
+
 # nvurisrcbin (DeepStream 7.1) posts this as a bus WARNING from the bin each time its RTSP watchdog resets the
 # source: "No data from source since last %u sec. Trying reconnection". It is the only reconnect signal.
 RECONNECT_WARNING = "Trying reconnection"

@@ -9,9 +9,11 @@ services:
     image: floorsense-ds:local
     restart: unless-stopped          # the app exits on a stalled pipeline; this brings it back
     # POLICY=all is the standard pipeline, activity is compute-follows-people; STRIDE: detector on every Nth
-    # frame of an active camera (1 = every frame); REPORT_S shortens reports for tests
+    # frame of an active camera (1 = every frame); REPORT_S shortens reports for tests; DROP_ON_LATENCY=1
+    # restores nvurisrcbin's default of dropping late packets (for A/B runs only)
     command: ["--site", "/site/site.yaml", "--reports", "/data/reports.jsonl", "--mqtt", "mqtt:1883",
-              "--policy", "${POLICY:-activity}", "--stride", "${STRIDE:-5}", "--report-s", "${REPORT_S:-900}"]
+              "--policy", "${POLICY:-activity}", "--stride", "${STRIDE:-5}", "--report-s", "${REPORT_S:-900}",
+              "--drop-on-latency", "${DROP_ON_LATENCY:-0}"]
     deploy:
       resources:
         reservations:
