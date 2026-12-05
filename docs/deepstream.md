@@ -61,7 +61,7 @@ scripts/ds_soak.sh NAME 72 30 all 1      # the same with 30 real-footage cameras
 
 The soak report attributes every lost frame to a scheduled fault or calls it unexplained, and records memory, threads and file handles from the pipeline's own process metrics. A fault is charged with loss up to 25 s after it ends: 15 s for the reconnect and catch-up, 10 s because the ledger counts a missing frame as lost only once it is 10 s late. The first minute has no faults; loss while the pipeline connects to its cameras is reported as start-up loss. A pipeline restart is counted on its own and never explained away. `MEAN_GAP=20` before `ds_soak.sh` fires a fault every 20 s on average instead of every 120 s.
 
-The ledger itself is checked by `scripts/ds_ledger_probe.sh NAME`: 9 relay cameras, one throttled, one stalled, one delayed, one untouched, with `--packet-log` tracing every buffer at the counting parser and at NVDEC. `scripts/ledger_check.py` then compares the exported ledger with the trace and with the untouched camera.
+The ledger itself is checked by `scripts/ds_ledger_probe.sh NAME`: 9 relay cameras (`CAMS=30` for the soak's 30), one throttled, one stalled, one delayed, the rest untouched, with `--packet-log` tracing every buffer at the counting parser and at NVDEC. `scripts/ledger_check.py` then compares the exported ledger with the trace and with the untouched cam01, and replays the trace through the current ledger code.
 
 ## 5. Score it against ground truth
 
@@ -91,5 +91,7 @@ On an RTX 4070 (driver 621.40) under WSL2, DeepStream 7.1 (`nvcr.io/nvidia/deeps
 - `--realtime` did not pace file runs, because nvstreammux restamps its batches (paced per camera before the muxer; c4c0233),
 - memory grew 330 MB an hour: the live fusion kept every identity's history and closed track (08f6094),
 - one camera reconnecting cost every other camera frames, because nvurisrcbin drops what a stall leaves in the jitter buffer (`drop-on-latency` off; 9ba5776),
-- on a congested link the ledger skipped frames without a timestamp and counted the gaps as lost (891d120).
+- on a congested link the ledger skipped frames without a timestamp and counted the gaps as lost (891d120),
+- a wall-clock step (the host's time service, 9.4 s) read as latency; steps are now counted as `turnstile_clock_steps` and latency is not sampled for 5 s after one (038701a),
+- a frame stamped early, with a number already seen, left its own hole to be counted as lost (cac328c).
 - In the soak scripts: a leftover pipeline was sampled as the new run's first process (cfce7a4), and loss the ledger confirms late was called unexplained (0b334dc).

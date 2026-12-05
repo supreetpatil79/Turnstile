@@ -314,7 +314,7 @@ The honest number comes from real footage through DeepStream. Real footage of th
 | MOT17 train, 7 sequences, proxy calibration, tracker hold (section 8.4) | 20.2% of frames | 17.5% | 13% | same or better: MOTA 27.1 / IDF1 39.2 / HOTA 32.4 against 26.8 / 38.0 / 31.7 |
 | 30 relay cameras, crowded MOT17 clips, proxy calibration (section 8.3) | 150.3 frames/s | 150.3 frames/s | 0% | not scored (no ground truth through the relay) |
 
-GPU %: on the 30-camera runs, 37.5 for `all` and 37.3 for `activity`, so no saving. The MOT17 scoring runs play files flat out, so their GPU % does not mean anything and was not recorded. Footfall cannot be scored on real footage here: MOT17 has no doors, and its labels are per frame, not counts. WILDTRACK, whose people cross a calibrated floor in 7 views, is the planned real-footage test for counts.
+GPU %: on the 30-camera runs, 37.5 for `all` and 37.3 for `activity`, so no saving. The MOT17 scoring runs play files flat out, so their GPU % does not mean anything and was not recorded. Footfall cannot be scored on real footage here: MOT17 has no doors, and its labels are per frame, not counts. WILDTRACK has no doors either, but its people cross a calibrated floor in 7 views: section 8.7 scores the count of people on that floor.
 
 **Simulated quiet and night hours (schedule-eval, section 6; a sensor model on rendered video, not YOLO):** with the tracker holding cameras awake, the detector ran on 94% of the standard pipeline's frames when busy, 66% when quiet and 25% at night. The footfall error was +3.5% against +9.3% for the standard pipeline when busy (86 people), and 0 in both when quiet (13) and at night (2). These are the figures to quote for off-peak savings, labelled as simulated.
 
@@ -342,6 +342,9 @@ Each run found something, and each fix is in the next run:
 | `storm-20m-30cam`, 50 faults | 9ba5776 | 841,747 / 868,728 | 45,877 / 374 / 610 | 0 | (10 min only) | 343→343, 245→245 | 99.7 ms |
 | `storm-20m-30cam-v2`, 50 faults | 891d120 | 871,028 / 868,918 | 17,015 / 0 / 0 | 0 | (10 min only) | 343→343, 245→245 | 92.8 ms |
 | `soak-1h-30cam-v4`, cut at 2,752 s | cfce7a4 | 2,046,947 / 2,045,805 | 965 / 4 / 0 | 0 | 1,882→1,921 MB, 52 MB/h | 343→343, 245→245 | 92.2 ms |
+| `soak-1h-30cam-v5` | 0b334dc | 2,678,850 / 2,677,036 | 947 / 0 / 0 | 0 | 1,886→1,926 MB, 55 MB/h | 343→339, 245→238 | **9,496 ms**; 94.5 ms without the clock step |
+| `check-latency-meter`, 10 min | 038701a | 451,253 / 450,896 | 74 / 0 / **13** | 0 | (10 min only) | 343→343, 245→245 | 93.6 ms |
+| **`soak-1h-30cam-v6`** | cac328c | 2,678,713 / 2,676,928 | 959 / 3 / **0** | **0** | 1,883→1,933 MB, 66 MB/h | 343→339, 245→238 | 96.9 ms |
 
 What was found and fixed:
 
@@ -351,12 +354,40 @@ What was found and fixed:
 - **Late confirmation needs a later deadline.** With loss confirmed 10 s late, the storm re-run had 309 frames on three cameras land 15-28 s after a fault on that camera ended, past the soak's 15 s allowance. A fault's window now runs 25 s past its end (0b334dc). The table's storm-v2 row is re-scored with it (`report-rescored.json`); its first report had 309 unexplained.
 - **A leftover pipeline was sampled as this run's.** In `-fixed` and `-v3` the soak's first sample came from the previous run's container, restarted after its cameras had gone (its `start_time` precedes the run's own pipeline, and its p99 read 4.7 s and 5.0 s). The raw reports count that as a restart. The rows above are re-scored without that one sample (`report-clean.json`, `report-partial-clean.json`), and since cfce7a4 the script removes the old container first.
 - **Two runs were cut short by the PC being shut down**: `-v3` at 18:49 UTC on 4 December, from the Start menu, and `-v4` at 06:15 UTC on 5 December, from the power button or the sign-in screen ([gpu-4070.md](gpu-4070.md) has the event logs). Their rows are scored from the samples they have (`report-partial-clean.json`, `report-partial.json`). `-v4` is the first 1-hour run with all the fixes: every lost frame in its 46 minutes and 16 faults is charged to a fault, apart from 4 at start-up.
+- **A clock step read as latency.** `-v5` ran the full hour with nothing unexplained and no restart, but one 10 s sample read a p99 of 9,496 ms. In that sample the soak's wall clock moved 9.45 s further than its monotonic clock, and every camera processed its usual 250-256 frames. The host's time service had stepped the clock 9,446 ms forward at 08:05:57 UTC (System log: Time-Service 35, Kernel-General 1), because the host came back from the morning's hibernation that far behind, and the VM's clock followed. The pipeline measures latency from nvstreammux's wall-clock stamp to the analytics probe, so every frame in flight across the step read 9.4 s late. Fixed in 038701a: the meter watches wall minus monotonic time, counts steps (`turnstile_clock_steps`) and leaves out the next 5 s of frames. Without that one sample, `-v5`'s worst p99 was 94.5 ms and its median 61.8 ms. A 10-minute check on the new meter read 61-65 ms with no step.
+- **An untouched camera was charged lost frames.** In that check, cam21, with no fault on it, received the same 15,106 frames as cam01 and was charged 13 lost, one every 20-60 s, all unexplained. A frame stamped early takes the number of the frame before it; with no hole open the ledger counted it and kept nothing, so when its own number opened as a hole a frame later, the hole was never filled. Fixed in cac328c: such a frame waits 10 s, like a hole, and fills one hole that opens in that time. A traced 30-camera probe (`CAMS=30 scripts/ds_ledger_probe.sh early-30cam 600`) did not show the pattern in its 10 minutes; replaying it and the four throttle probes through the new ledger gives the same counts as the old on every camera, so the rule changes nothing where it is not needed.
 
-Start-up loss is the first minute, while 30 RTSP sessions connect and the engine loads; it is reported on its own, and since the ledger fix it has been 0 (storm) and 4 frames (`-v4`). Down and power-cycle faults show up mostly as reconnects: the outage is a camera off the air, which the ledger does not count as frames lost.
+**`soak-1h-30cam-v6` is the run on all of it** (cac328c, image rebuilt from that commit): the full hour, 19 faults, every lost frame charged to a fault except 3 at start-up, no restart, the same VM boot at both ends, no sample with a p99 over 150 ms and no clock step. Memory rose 50 MB after the first 10 minutes (a 66 MB/h fit; 52-66 MB/h in every 1-hour run since the fusion fix): 30 MB of it in steps while cameras dropped and reconnected after cuts and reboots, the rest in increments under 2 MB per 10 s sample. Whether it levels off is what the 72-hour run is for.
+
+Start-up loss is the first minute, while 30 RTSP sessions connect and the engine loads; it is reported on its own, and since the ledger fix it has been 0 (storm), 4 frames (`-v4`), 0 (`-v5`) and 3 (`-v6`). Down and power-cycle faults show up mostly as reconnects: the outage is a camera off the air, which the ledger does not count as frames lost.
+
+### 8.7 Counting people once across real cameras: WILDTRACK
+
+WILDTRACK (EPFL CVLab and IDIAP) is 7 overlapping, calibrated 1920x1080 views of one public square: 400 frames annotated at 2 fps, 313 people, 23.8 in the annotated 12 x 36 m area at a time on average, each with a floor position and a box in every view that sees them. It tests what a building needs from fusion: one person seen by several cameras counted once.
+
+```bash
+python3 -I scripts/wildtrack_unzip.py ~/datasets/Wildtrack_dataset_full.zip extract ~/datasets/wildtrack
+python scripts/wildtrack_eval.py detect --root ~/datasets/wildtrack/Wildtrack_dataset --out results/wildtrack --device 0
+python scripts/wildtrack_eval.py score  --root ~/datasets/wildtrack/Wildtrack_dataset --out results/wildtrack
+```
+
+YOLO11n (the weights the DeepStream engine is built from, here through ultralytics at 640 px, confidence 0.25) runs on every view; each box's foot point goes to the floor through that view's calibration, each camera is tracked on its own, and the tracks are fused by floor position, as in the live app. The floor is scored with a 1 m match, WILDTRACK's convention. The same chain on the annotated boxes separates detector misses from tracking and fusion errors. Before scoring, each annotated floor position is projected into each view: it lands a median 2.4-15.5 px from the bottom of its box, so the calibration and the grid convention are right. `results/wildtrack/scores.json` has everything below.
+
+| detections | MODA | MOTA | IDF1 | HOTA | ID switches | identities, for 313 people | people per frame: error, bias |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| annotated boxes | 0.833 | 0.823 | 0.799 | 0.656 | 87 | 226 | 1.38, -0.66 |
+| YOLO11n, 640 px | 0.354 | 0.321 | 0.517 | 0.322 | 315 | 188 | 4.22, +3.31 |
+| YOLO11n, 1280 px | 0.073 | 0.034 | 0.501 | 0.297 | 363 | 234 | 13.65, +13.28 |
+
+Per view, YOLO11n at 640 px finds 52.4% of the annotated people (IoU >= 0.5; 35.3% in C6, the most crowded view, to 75.8% in C7). Of its detections standing inside the annotated area, 74% are annotated people (56% of all detections: people outside the area are not annotated). At 1280 px (`--imgsz 1280`, `results/wildtrack-1280/`) it finds 65.7%, at 66.8% precision inside the area.
+
+- **Fusion does its job when the detections are right.** On the annotated boxes the chain tracks the square at MOTA 0.82 and counts the people in it to within 1.4 of 23.8 per frame. Counting camera by camera would have reported 1,485 people (the confirmed per-camera tracks) against 313.
+- **The detector is the gap**, as on MOT17 (8.4). At 640 px it misses half the people in each view, and a box cut off by someone in front puts the foot point in the wrong place on the floor, which shows as extra people (+3.3 per frame).
+- **More boxes made the floor worse.** At 1280 px the detector found a quarter more people per view, and the floor count went from 3.3 to 13.3 people too many per frame (MOTA 0.32 to 0.03). Fusion is by position: a box whose foot point lands away from every other view's becomes a person of its own. For counting on a floor, where a box's bottom lands matters as much as finding the box.
+- Both chains end with fewer identities than people (226 and 188 against 313): people seen only briefly at the edge of the area never get one, and position alone at 2 fps hands some identities from one person to another (87 and 315 switches).
 
 ## Next
 
 1. The 72-hour soak (`scripts/ds_soak.sh soak-72h-30cam 72 30 all 1`): whether memory levels off, and whether the ledger stays clean over 1,400 faults.
-2. WILDTRACK: real detections through the same tracker and fusion on its 7 calibrated views, scored for unique-person counts and multi-camera tracking against its annotations.
-3. Detector recall on small and occluded people (section 8.4): a larger YOLO11 or a higher input resolution for high-mounted cameras, measured against the GPU headroom in section 8.3.
-4. Nightly recount on real recordings, to give the audit bands real data.
+2. Detection for the floor (sections 8.4 and 8.7): recall on small and occluded people, and a foot point that survives occlusion (from the visible part of the body, or checked against the other views before fusion), since on WILDTRACK more boxes alone made the count worse. Measured against the GPU headroom in section 8.3 and scored on MOT17 and WILDTRACK.
+3. Nightly recount on real recordings, to give the audit bands real data.

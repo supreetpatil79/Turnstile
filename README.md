@@ -11,8 +11,8 @@ People counting across a building's existing CCTV, built so that compute follows
 - **Faults:** 30 cameras, 45 random faults in 20 minutes: zero frames lost outside a fault window; recovery after a cut or a camera reboot costs ~6 s beyond the fault. [Details](docs/findings.md#3-faults-and-recovery)
 - **Counting once across cameras:** without cross-camera identity, overlapping cameras over-count footfall by 71%; fusion brings it to +8% over an hour with a rush. Queue wait under saturation is still weak. [Details](docs/findings.md#4-counting-people-once-across-cameras)
 - **Budget:** 30 cameras at 2 Mbit/s is 648 GB/day; analysing on site sends ~13 MB/day upstream. [Details](docs/findings.md#5-network-and-bill)
-
-The DeepStream pipeline is written and unit-tested off-GPU; it has not yet run on NVIDIA hardware. Everything else above is measured.
+- **On an RTX 4070:** DeepStream with NVDEC, YOLO11n as a TensorRT FP16 engine and NvDCF runs 30 camera substreams, every frame, at a p99 of 60.6 ms on 41.5% of the GPU, with nothing lost. An hour under 19 injected faults: no frame lost outside a fault, no restart, no growth in threads or file handles; whether memory levels off is for the 72-hour run. [Details](docs/findings.md#8-results-on-an-rtx-4070)
+- **Counting once on real cameras:** on WILDTRACK's 7 calibrated views, fusion counts the people on the floor to within 1.4 of 23.8 per frame from the annotated boxes; from YOLO11n at 640 px, which finds half the people in each view, the detector is the gap. [Details](docs/findings.md#87-counting-people-once-across-real-cameras-wildtrack)
 
 ## Quick start
 
