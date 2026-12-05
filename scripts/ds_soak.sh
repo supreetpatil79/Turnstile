@@ -22,7 +22,7 @@ for s in MOT17-04 MOT17-02 MOT17-09 MOT17-03 MOT17-01 MOT17-08; do
   CLIPS+=(--clip "media/real/${s}_main.mp4" --sub-clip "media/real/${s}_sub.mp4")
 done
 # the previous run's pipeline, if still up, would be sampled as this run's first process and counted as a
-# restart (it was, once: a 4.7 s p99 from a process whose cameras had gone)
+# restart (it was, twice: p99s of 4.7 s and 5.0 s from processes whose cameras had gone)
 docker compose -f deploy/docker-compose.yml rm -sf pipeline > /dev/null 2>&1
 $T site-export --host host.docker.internal --port 9554 --cams "$cams" --out site/site.yaml > /dev/null
 $T soak --cams "$cams" --hours "$hours" --mean-gap "${MEAN_GAP:-120}" --stream sub --external-metrics http://localhost:9108/metrics \

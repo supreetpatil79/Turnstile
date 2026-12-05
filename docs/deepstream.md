@@ -59,7 +59,9 @@ scripts/ds_soak.sh NAME 72 30 all 1      # the same with 30 real-footage cameras
                                          # the soak's relay and a clock check either side: results/soak/NAME/
 ```
 
-The soak report attributes every lost frame to a scheduled fault or calls it unexplained, and records memory, threads and file handles from the pipeline's own process metrics. The first minute has no faults; loss while the pipeline connects to its cameras is reported as start-up loss. A pipeline restart is counted on its own and never explained away.
+The soak report attributes every lost frame to a scheduled fault or calls it unexplained, and records memory, threads and file handles from the pipeline's own process metrics. A fault is charged with loss up to 25 s after it ends: 15 s for the reconnect and catch-up, 10 s because the ledger counts a missing frame as lost only once it is 10 s late. The first minute has no faults; loss while the pipeline connects to its cameras is reported as start-up loss. A pipeline restart is counted on its own and never explained away. `MEAN_GAP=20` before `ds_soak.sh` fires a fault every 20 s on average instead of every 120 s.
+
+The ledger itself is checked by `scripts/ds_ledger_probe.sh NAME`: 9 relay cameras, one throttled, one stalled, one delayed, one untouched, with `--packet-log` tracing every buffer at the counting parser and at NVDEC. `scripts/ledger_check.py` then compares the exported ledger with the trace and with the untouched camera.
 
 ## 5. Score it against ground truth
 
@@ -85,4 +87,9 @@ On an RTX 4070 (driver 621.40) under WSL2, DeepStream 7.1 (`nvcr.io/nvidia/deeps
 - every RTSP frame was counted twice, with false losses, because nvurisrcbin has two `h264parse` elements for RTSP (bb266e6),
 - one camera of 30 reconnected forever with a 2 s RTSP watchdog (now 10 s; 241cb3c),
 - reconnects were invisible, and the outage after one was charged as lost frames (nvurisrcbin's bus warning is now counted; b6ef82d),
-- `--policy activity` let a camera sleep while someone stood still in it (the tracker now holds it awake; 5e7dae5).
+- `--policy activity` let a camera sleep while someone stood still in it (the tracker now holds it awake; 5e7dae5),
+- `--realtime` did not pace file runs, because nvstreammux restamps its batches (paced per camera before the muxer; c4c0233),
+- memory grew 330 MB an hour: the live fusion kept every identity's history and closed track (08f6094),
+- one camera reconnecting cost every other camera frames, because nvurisrcbin drops what a stall leaves in the jitter buffer (`drop-on-latency` off; 9ba5776),
+- on a congested link the ledger skipped frames without a timestamp and counted the gaps as lost (891d120).
+- In the soak scripts: a leftover pipeline was sampled as the new run's first process (cfce7a4), and loss the ledger confirms late was called unexplained (0b334dc).
