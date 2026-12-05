@@ -8,6 +8,7 @@
 - Fixed in the DeepStream app: engine rebuilt on every start, segfault on the first RTSP reconnect, libproxy abort with 30 cameras, every RTSP frame counted twice, a 2 s RTSP watchdog.
 - MOT17 accuracy of the DeepStream pipeline with TrackEval (`scripts/mot17_prepare.py`, `mot17_run.sh`, `mot_score.py`).
 - Fixed in the DeepStream app: one camera reconnecting cost every other camera frames, because nvurisrcbin drops what a pipeline stall leaves in the jitter buffer (`drop-on-latency` is now off; `--drop-on-latency 1` restores it for A/B runs).
+- Fixed in the DeepStream ledger: on a congested link the parser hands over frames without a timestamp and the jitter buffer stamps the rest by arrival; those frames were not counted as received and their gaps were counted as lost (a camera throttled to 0.3 Mbit/s for 60 s: 1,167 counted lost where 541 were missing). Holes now wait 10 s for late frames. `--packet-log`, `scripts/ds_ledger_probe.sh` and `scripts/ledger_check.py` check the ledger against every buffer.
 - Fixed in the GPU path: PyAV's read timeout held the GIL on every socket read; NVDEC failed when torch created the CUDA context first.
 
 ## 0.3.0

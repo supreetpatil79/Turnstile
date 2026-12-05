@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from deepstream.app.logic import (  # noqa: E402
     BoxLog,
     FloorProjector,
+    PacketLog,
     SourceState,
     TrackHub,
     compressed_origin,
@@ -104,8 +105,15 @@ class Metrics:
 def compressed_probe(origin: str):
     def probe(pad, info, state: SourceState):
         buf = info.get_buffer()
-        if buf is not None and buf.pts != Gst.CLOCK_TIME_NONE:
-            state.on_compressed(buf.pts, buf.get_size(), not buf.has_flags(Gst.BufferFlags.DELTA_UNIT), origin)
+        if buf is None:
+            return Gst.PadProbeReturn.OK
+        key = not buf.has_flags(Gst.BufferFlags.DELTA_UNIT)
+        pts = None if buf.pts == Gst.CLOCK_TIME_NONE else buf.pts
+        if state.trace is not None:
+            state.trace.write(state.cam, origin, -1 if pts is None else pts, buf.get_size(), key)
+        # a frame without a timestamp is still a frame: skipping it undercounted received and, through the gap
+        # it left, overcounted lost (measured: 761 such frames on a camera throttled to 0.3 Mbit/s for 60 s)
+        state.on_compressed(pts, buf.get_size(), key, origin)
         return Gst.PadProbeReturn.OK
 
     return probe
@@ -113,7 +121,11 @@ def compressed_probe(origin: str):
 
 def decoded_probe(pad, info, state: SourceState):
     buf = info.get_buffer()
-    if buf is None or buf.pts == Gst.CLOCK_TIME_NONE:
+    if buf is None:
+        return Gst.PadProbeReturn.OK
+    if state.trace is not None:
+        state.trace.write(state.cam, "decoded", -1 if buf.pts == Gst.CLOCK_TIME_NONE else buf.pts)
+    if buf.pts == Gst.CLOCK_TIME_NONE:
         return Gst.PadProbeReturn.OK
     return Gst.PadProbeReturn.OK if state.on_decoded(buf.pts) else Gst.PadProbeReturn.DROP
 
@@ -304,6 +316,7 @@ def main() -> None:
     ap.add_argument("--track-log", help="fused tracks as JSON lines, for scoring against ground truth")
     ap.add_argument("--box-log", help="per-camera boxes and track ids per processed frame, JSON lines (MOT scoring)")
     ap.add_argument("--det-log", help="the same for the detector's own boxes, before the tracker")
+    ap.add_argument("--packet-log", help="every buffer at the ledger's probes, JSON lines (checking the ledger)")
     ap.add_argument("--report-s", type=float, help="report interval override in seconds")
     ap.add_argument("--play-once", action="store_true", help="file sources: play once and exit at the end")
     ap.add_argument("--realtime", action="store_true", help="file sources: play at their frame rate, not flat out")
@@ -361,6 +374,9 @@ def main() -> None:
     Gst.init(None)
     box_log = BoxLog(Path(args.box_log), site.get("fps", 25)) if args.box_log else None
     det_log = BoxLog(Path(args.det_log), site.get("fps", 25)) if args.det_log else None
+    trace = PacketLog(Path(args.packet_log)) if args.packet_log else None
+    for s in states:
+        s.trace = trace
     pipeline = build(site, args, states, hub, metrics, box_log, det_log)
     loop = GLib.MainLoop()
 
@@ -405,7 +421,7 @@ def main() -> None:
         pipeline.set_state(Gst.State.NULL)
         if args.play_once:
             hub.flush(time.time())  # the partial last window is the whole result of a file run
-        for log_file in (box_log, det_log):
+        for log_file in (box_log, det_log, trace):
             if log_file is not None:
                 log_file.close()
     stalled = metrics.last_batch is not None and time.time() - metrics.last_batch > args.stall_s

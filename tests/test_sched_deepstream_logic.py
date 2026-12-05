@@ -102,8 +102,78 @@ def test_source_state_ledger_and_gating():
     assert st.on_decoded(pts) is True
     c = st.counts
     assert c["received"] == 101
-    assert c["lost_upstream"] == 10
     assert c["skipped"] == 98  # idle: only the three keyframes pass
+    assert c["lost_upstream"] == 0  # a hole waits LATE_S for frames that are only late
+    for k in range(1, round(SourceState.LATE_S * FPS) + 1):
+        st.on_compressed(pts + k * step, 64, False)
+    assert c["lost_upstream"] == 10
+
+
+def test_frames_without_a_timestamp_are_received_not_lost():
+    # a throttled link: the parser hands over frames 10-14 with no PTS, then timestamps resume
+    st = SourceState("cam01", 25, "all", stride=1)
+    step = NS // 25
+    for k in range(10):
+        st.on_compressed(k * step, 1000, k == 0)
+    for _ in range(5):
+        st.on_compressed(None, 1000, False)
+    for k in range(15, 400):
+        st.on_compressed(k * step, 1000, False)
+    assert st.counts["received"] == 400
+    assert st.counts["lost_upstream"] == 0
+
+
+def test_frames_stamped_by_arrival_fill_the_holes_their_burst_left():
+    # a congested link: a burst arrives after a pause, stamped by arrival, so numbers jump and then repeat
+    st = SourceState("cam01", 25, "all", stride=1)
+    step = NS // 25
+    burst = [10, 10, 11, 11, 11, 12, 13, 13]  # frames 3-9 and 12-13's twins: 8 frames for numbers 3..13
+    order = [0, 1, 2, *burst, 14, 15, 16, *range(17, 400)]
+    for k in order:
+        st.on_compressed(k * step, 1000, k == 0)
+    assert st.counts["received"] == len(order)
+    assert st.counts["lost_upstream"] == 3  # numbers 3..13 are 11 frames; 8 arrived
+
+
+def test_a_frame_without_a_timestamp_fills_the_oldest_hole():
+    # frames 10-12 are late: 13 onwards arrive first, then the three late ones with no PTS
+    st = SourceState("cam01", 25, "all", stride=1)
+    step = NS // 25
+    for k in range(10):
+        st.on_compressed(k * step, 1000, k == 0)
+    for k in range(13, 20):
+        st.on_compressed(k * step, 1000, False)
+    for _ in range(3):
+        st.on_compressed(None, 1000, False)
+    for k in range(20, 400):
+        st.on_compressed(k * step, 1000, False)
+    assert st.counts["received"] == 400
+    assert st.counts["lost_upstream"] == 0
+
+
+def test_a_late_frame_fills_its_hole_and_a_missing_one_stays_lost():
+    st = SourceState("cam01", 25, "all", stride=1)
+    step = NS // 25
+    horizon = round(SourceState.LATE_S * 25)
+    # 3 and 4 late; 40 and 41 never arrive
+    order = [0, 1, 2, 5, 6, 3, 4, *range(7, 40), *range(42, 42 + horizon + 10)]
+    for k in order:
+        st.on_compressed(k * step, 1000, k == 0)
+    assert st.counts["received"] == len(order)
+    assert st.counts["lost_upstream"] == 2
+
+
+def test_holes_still_open_at_a_reconnect_count_as_lost():
+    st = SourceState("cam01", 25, "all", stride=1)
+    step = NS // 25
+    for k in [*range(10), *range(13, 20)]:
+        st.on_compressed(k * step, 1000, k == 0)
+    assert st.counts["lost_upstream"] == 0
+    st.on_reconnect()
+    assert st.counts["lost_upstream"] == 3
+    st.on_compressed(500 * step, 1000, True)  # the outage itself is not counted as lost (reconnects are)
+    st.on_compressed(501 * step, 1000, False)
+    assert st.counts["lost_upstream"] == 3
 
 
 def test_source_state_prefers_parser_over_depayloader():

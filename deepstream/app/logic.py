@@ -13,6 +13,7 @@ import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 
@@ -123,6 +124,13 @@ class SourceState:
     _pending: OrderedDict = field(default_factory=OrderedDict)
     _last_pts: int | None = None
     _origin: str | None = None
+    _last_idx: int | None = None  # newest frame number seen (PTS x fps)
+    _missing: OrderedDict = field(default_factory=OrderedDict)  # holes not yet LATE_S old
+    trace: PacketLog | None = None  # --packet-log: every buffer the probes see
+    # how long a hole may wait for its frame before it counts as lost. On a congested link frames arrive
+    # seconds late and stamped by arrival; replaying three traced 60 s throttles (scripts/ledger_check.py),
+    # 10 s gave 476, 459, 460 lost against 529, 471, 381 short of an untouched camera (2 s: 629, 611, 611)
+    LATE_S: ClassVar[float] = 10.0
 
     def __post_init__(self):
         self.scheduler = CameraScheduler(self.fps, self.policy, self.stride, empty_bytes=self.empty_bytes)
@@ -134,26 +142,63 @@ class SourceState:
             return True
         return bool(self.scheduler.detector.active or self.scheduler.hold)
 
-    def on_compressed(self, pts_ns: int, size: int, is_key: bool, origin: str = "parser") -> None:
+    def on_compressed(self, pts_ns: int | None, size: int, is_key: bool, origin: str = "parser") -> None:
+        """One compressed frame. pts_ns None: the parser gave it no timestamp, which happens when packets
+        arrive late (a throttled or slow link); it is still a frame received, not a frame lost."""
         with self.lock:
             # the parser is the reference point; a depayloader only counts until a parser shows up
             if self._origin == "parser" and origin != "parser":
                 return
-            if origin == "parser" and self._origin == "depay" and pts_ns == self._last_pts:
+            if origin == "parser" and self._origin == "depay" and pts_ns is not None and pts_ns == self._last_pts:
                 self._origin = "parser"  # the parser just took over: this frame was counted at the depayloader
                 return
             self._origin = origin if self._origin != "parser" else self._origin
             self.counts["received"] += 1
-            if self._last_pts is not None and pts_ns > self._last_pts:
-                missing = round((pts_ns - self._last_pts) * self.fps / NS) - 1
-                if 0 < missing < self.fps * 3600:
-                    self.counts["lost_upstream"] += missing
-            self._last_pts = pts_ns
+            self._account(pts_ns)
             d = self.scheduler.on_packet(size, is_key)
             self.counts["decoded_planned"] += d.decode
+            if pts_ns is None:
+                return  # NVDEC will give it a timestamp of its own; on_decoded fails open for it
+            self._last_pts = pts_ns
             self._pending[pts_ns] = d.infer
             while len(self._pending) > 512:
                 self._pending.popitem(last=False)
+
+    def _account(self, pts_ns: int | None) -> None:
+        """Loss by frame number: a hole in the numbering is lost only if it is still empty LATE_S behind the
+        newest frame, so a late frame that fills it is not counted as lost (the counter never goes down).
+        A frame without a timestamp is a late one: it fills the oldest hole, or else takes the next number
+        (measured: numbering them all after the newest left their own holes open and overcounted loss)."""
+        if pts_ns is None:
+            if self._missing:
+                self._missing.popitem(last=False)
+                return
+            if self._last_idx is None:
+                return
+            idx = self._last_idx + 1
+        else:
+            idx = round(pts_ns * self.fps / NS)
+        if self._last_idx is None:
+            self._last_idx = idx
+            return
+        late = round(self.LATE_S * self.fps)
+        if idx > self._last_idx:
+            gap = idx - self._last_idx - 1
+            if 0 < gap < self.fps * 3600:
+                first_kept = max(self._last_idx + 1, idx - late)  # older holes are already past the horizon
+                self.counts["lost_upstream"] += first_kept - (self._last_idx + 1)
+                for k in range(first_kept, idx):
+                    self._missing[k] = None
+            self._last_idx = idx
+        elif idx in self._missing:
+            del self._missing[idx]
+        elif self._missing:
+            # a frame whose number is taken is still a frame: on a congested link the jitter buffer stamps
+            # bursts by arrival, so numbers repeat (measured: 1574, 1574, 1575, 1575, 1575) while holes stay open
+            self._missing.popitem(last=False)
+        while self._missing and next(iter(self._missing)) <= self._last_idx - late:
+            self._missing.popitem(last=False)
+            self.counts["lost_upstream"] += 1
 
     def on_decoded(self, pts_ns: int) -> bool:
         """True: let the frame through to the detector. False: drop it (skipped on purpose)."""
@@ -173,7 +218,33 @@ class SourceState:
     def on_reconnect(self) -> None:
         with self.lock:
             self.counts["reconnects"] += 1
+            self.counts["lost_upstream"] += len(self._missing)  # holes from before the outage never filled
+            self._missing.clear()
             self._last_pts = None
+            self._last_idx = None
+
+
+class PacketLog:
+    """Every buffer at the ledger's probes, one JSON line each: the counting parser's output ("parser" or
+    "depay"), NVDEC's ("decoded"), and with --box-log the tracker's. A PTS of -1 is a buffer without one.
+    For checking the ledger against what really flowed; not for production runs."""
+
+    def __init__(self, path: Path):
+        self.f = path.open("a", buffering=1)
+        self.lock = threading.Lock()
+
+    def write(self, cam: str, stage: str, pts_ns: int, size: int | None = None, key: bool | None = None) -> None:
+        rec: dict = {"cam": cam, "stage": stage, "pts": pts_ns, "t": round(time.time(), 4)}
+        if size is not None:
+            rec["size"] = size
+        if key is not None:
+            rec["key"] = key
+        line = json.dumps(rec) + "\n"
+        with self.lock:
+            self.f.write(line)
+
+    def close(self) -> None:
+        self.f.close()
 
 
 class FloorProjector:
