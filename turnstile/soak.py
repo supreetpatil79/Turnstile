@@ -50,6 +50,9 @@ _PROM_LINE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+(\S+)")
 _PROM_LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 WARMUP_S = 60.0  # no faults before this; the pipeline connects to its cameras
 TAIL_S = 15.0  # losses up to this long after a fault ends are still charged to it (reconnect, catch-up)
+# the DeepStream ledger confirms a missing frame only once it is this late (deepstream/app/logic.py
+# SourceState.LATE_S), so its loss shows up in /metrics up to this much after the frame was due
+LEDGER_LATE_S = 10.0
 LOSS_KEYS = ("lost_upstream", "dropped_queue", "dropped_stale")
 COUNT_KEYS = ("received", "processed", "skipped", *LOSS_KEYS, "reconnects")
 
@@ -294,7 +297,7 @@ def _faults_by_cam(schedule: list[dict], cams: list[str]) -> dict[str, list[tupl
         targets = cams if s["cams"] == "*" else s["cams"]
         for c in targets:
             if c in out:
-                out[c].append((s["at"], s["at"] + s["for"] + TAIL_S, s["fault"]))
+                out[c].append((s["at"], s["at"] + s["for"] + TAIL_S + LEDGER_LATE_S, s["fault"]))
     return out
 
 

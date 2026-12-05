@@ -92,3 +92,26 @@ def test_without_a_startup_window_all_clean_loss_is_unexplained(tmp_path):
     rep = summarize(tmp_path)
     assert rep["startup_loss_frames"] == 0
     assert rep["unexplained_loss_frames"] == 40
+
+
+def test_loss_the_ledger_confirms_late_is_charged_to_the_fault(tmp_path):
+    from turnstile.soak import LEDGER_LATE_S, TAIL_S
+
+    def lossy(t, received, lost):
+        row = snap(t, received)
+        row["cams"]["cam01"]["lost_upstream"] = lost
+        return row
+
+    # a 10 s stall ends at t=110; the ledger confirms its last holes LEDGER_LATE_S later, past TAIL_S
+    end = 110.0
+    late = end + TAIL_S + LEDGER_LATE_S / 2
+    much_later = end + TAIL_S + LEDGER_LATE_S + 10
+    rows = [lossy(90, 2000, 0), lossy(late - 1, 3000, 0), lossy(late, 3025, 30), lossy(much_later, 4000, 30)]
+    rows += [lossy(much_later + 10, 4250, 35)]
+    write(tmp_path, rows)
+    (tmp_path / "schedule.json").write_text(
+        json.dumps([{"at": 100.0, "for": 10.0, "fault": "stall", "cams": ["cam01"]}])
+    )
+    rep = summarize(tmp_path)
+    assert rep["loss_by_fault"] == {"stall": 30}
+    assert rep["unexplained_loss_frames"] == 5  # well after the window: still unexplained
