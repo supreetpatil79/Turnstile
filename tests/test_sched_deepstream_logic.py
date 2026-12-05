@@ -136,6 +136,30 @@ def test_frames_stamped_by_arrival_fill_the_holes_their_burst_left():
     assert st.counts["lost_upstream"] == 3  # numbers 3..13 are 11 frames; 8 arrived
 
 
+def test_a_frame_stamped_early_fills_the_hole_it_leaves():
+    # an untouched camera, every frame received, counted 13 lost in 10 minutes: frame 101 came stamped as
+    # 100, a number already seen, and the hole at 101 opened only when 102 arrived
+    st = SourceState("cam01", 25, "all", stride=1)
+    step = NS // 25
+    order = [*range(101), 100, *range(102, 600)]
+    for k in order:
+        st.on_compressed(k * step, 1000, k == 0)
+    assert st.counts["received"] == len(order) == 600
+    assert st.counts["lost_upstream"] == 0
+
+
+def test_an_early_frame_fills_one_hole_and_only_for_a_while():
+    st = SourceState("cam01", 25, "all", stride=1)
+    step = NS // 25
+    # one early frame, then two frames missing: one hole is the early frame's, the other is lost
+    order = [*range(101), 100, *range(103, 400)]
+    # a repeated number 12 s before a real loss at 700 does not hide it
+    order += [399, *range(400, 700), *range(701, 1000)]
+    for k in order:
+        st.on_compressed(k * step, 1000, k == 0)
+    assert st.counts["lost_upstream"] == 2
+
+
 def test_a_frame_without_a_timestamp_fills_the_oldest_hole():
     # frames 10-12 are late: 13 onwards arrive first, then the three late ones with no PTS
     st = SourceState("cam01", 25, "all", stride=1)

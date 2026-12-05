@@ -127,6 +127,7 @@ class SourceState:
     _origin: str | None = None
     _last_idx: int | None = None  # newest frame number seen (PTS x fps)
     _missing: OrderedDict = field(default_factory=OrderedDict)  # holes not yet LATE_S old
+    _early: deque = field(default_factory=deque)  # newest frame number when a frame came with a taken number
     trace: PacketLog | None = None  # --packet-log: every buffer the probes see
     # how long a hole may wait for its frame before it counts as lost. On a congested link frames arrive
     # seconds late and stamped by arrival; replaying three traced 60 s throttles (scripts/ledger_check.py),
@@ -169,7 +170,10 @@ class SourceState:
         """Loss by frame number: a hole in the numbering is lost only if it is still empty LATE_S behind the
         newest frame, so a late frame that fills it is not counted as lost (the counter never goes down).
         A frame without a timestamp is a late one: it fills the oldest hole, or else takes the next number
-        (measured: numbering them all after the newest left their own holes open and overcounted loss)."""
+        (measured: numbering them all after the newest left their own holes open and overcounted loss).
+        A frame stamped early takes a number already seen, and the hole it leaves opens only when the next
+        frame arrives: it is kept for LATE_S and fills that hole (measured: an untouched camera, every frame
+        received, counted 13 lost in 10 minutes)."""
         if pts_ns is None:
             if self._missing:
                 self._missing.popitem(last=False)
@@ -189,7 +193,10 @@ class SourceState:
                 first_kept = max(self._last_idx + 1, idx - late)  # older holes are already past the horizon
                 self.counts["lost_upstream"] += first_kept - (self._last_idx + 1)
                 for k in range(first_kept, idx):
-                    self._missing[k] = None
+                    if self._early:
+                        self._early.popleft()  # the early frame that left this hole
+                    else:
+                        self._missing[k] = None
             self._last_idx = idx
         elif idx in self._missing:
             del self._missing[idx]
@@ -197,9 +204,13 @@ class SourceState:
             # a frame whose number is taken is still a frame: on a congested link the jitter buffer stamps
             # bursts by arrival, so numbers repeat (measured: 1574, 1574, 1575, 1575, 1575) while holes stay open
             self._missing.popitem(last=False)
+        else:
+            self._early.append(self._last_idx)
         while self._missing and next(iter(self._missing)) <= self._last_idx - late:
             self._missing.popitem(last=False)
             self.counts["lost_upstream"] += 1
+        while self._early and self._early[0] <= self._last_idx - late:
+            self._early.popleft()  # a duplicate after all, or its hole was filled
 
     def on_decoded(self, pts_ns: int) -> bool:
         """True: let the frame through to the detector. False: drop it (skipped on purpose)."""
@@ -221,6 +232,7 @@ class SourceState:
             self.counts["reconnects"] += 1
             self.counts["lost_upstream"] += len(self._missing)  # holes from before the outage never filled
             self._missing.clear()
+            self._early.clear()
             self._last_pts = None
             self._last_idx = None
 
