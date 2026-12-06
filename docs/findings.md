@@ -361,6 +361,38 @@ What was found and fixed:
 
 Start-up loss is the first minute, while 30 RTSP sessions connect and the engine loads; it is reported on its own, and since the ledger fix it has been 0 (storm), 4 frames (`-v4`), 0 (`-v5`) and 3 (`-v6`). Down and power-cycle faults show up mostly as reconnects: the outage is a camera off the air, which the ledger does not count as frames lost.
 
+#### The 72-hour run, stopped at 20.3 hours by a host shutdown
+
+```bash
+DROP_ON_LATENCY=0 MEAN_GAP=120 scripts/ds_soak.sh soak-72h-30cam 72 30 all 1      # the same code and image as -v6
+python scripts/soak_charts.py --run results/soak/soak-72h-30cam --ps results/soak72-ps.jsonl \
+    --gpu results/soak72-gpu.csv --clock results/soak72-clock.txt --out docs/img/soak-20h
+```
+
+The run started at 10:21 UTC on 5 December and ran until Windows was shut down at 06:41 UTC on the 6th, 20.3 hours in (below). Every number here is from the second command, which reads only what the run and its loggers wrote (`results/soak/soak-72h-30cam/summary.txt`). Alongside the soak, a sampler logged each process group's memory every 10 minutes (`ps`, niced), `nvidia-smi` logged the GPU every 60 s, and the VM clock was checked against the host every 30 minutes.
+
+| `soak-72h-30cam` | 20.3 of 72 hours |
+|---|---|
+| faults | 608, with 413 camera reconnects |
+| received / processed | 54,430,986 / 54,419,602 (99.56%) |
+| lost: all / start-up / outside a fault window | 230,581 / 0 / **80** (bandwidth faults 227,740) |
+| restarts | **0**: one pipeline process (start time 1796466094.52) in all 7,312 samples |
+| memory after 10 min | 1,883 → 2,645 MB; 78, 36, 15 and 12 MB/h in hours 0-6, 6-12, 12-18 and 18-20 |
+| threads, files | 343 → 343, 245 → 245 |
+| p99 | median 61.9 ms, max 176.4 ms; over 100 ms in 3 of 7,307 samples |
+| GPU | 1,214 readings, max 60.5 °C |
+| clock | 41 checks, VM/host rate 0.9994-1.0046; 0 clock steps counted by the pipeline |
+
+![Memory over the 20.3 hours](img/soak-20h-memory.png)
+![p99 latency over the 20.3 hours](img/soak-20h-p99.png)
+![Faults and lost frames over the 20.3 hours](img/soak-20h-faults-loss.png)
+![GPU temperature over the 20.3 hours](img/soak-20h-gpu-temp.png)
+
+- **One pipeline process throughout.** `docker inspect` at 3.7 hours read StartedAt 10:21:34.94 UTC and RestartCount 0, and `process_start_time_seconds` was 1796466094.52 in every sample from the first (10 s in) to the last (`results/soak-72h/evidence-start.txt`). RestartCount alone proves nothing: after the shutdown Docker started the container again with a new StartedAt (09:05:19 UTC) and RestartCount still 0, because a restart by the daemon's own start is not counted. The process start time is the evidence.
+- **Memory slowed but had not stopped.** 78 MB/h in the first 6 hours, 12 MB/h in the last. Only the DeepStream app grew (34 MB/h over the run); the 30 camera emulators, mediamtx and the relay together grew under 1 MB/h. 255 of the 762 MB came in 8 steps of 26-53 MB, and 5 of them followed, within a minute, a throttle on all 30 cameras at once at 0.26 Mbit/s or less: 5 of the 6 such throttles left a step, none of the 10 milder ones (0.34-0.50 Mbit/s) did, and 3 steps had no throttle near them. Memory that grows when every camera backs up at once and is not given back fits a buffer pool that grows to the worst backlog. That is a reading of the timing, not a measurement of the buffers; the rerun's memory map at 24 hours is meant to say which.
+- **80 frames outside a fault window, all just after a fault on the same camera.** 71 of them were booked 31-59 s after a stall on that camera ended (67 on cam28 after a 12.3 s stall), the rest 26-60 s after a throttle or stall. The window allows 25 s. A hole counts as lost once the camera's newest frame number is 10 s past it, which is 10 s of video, not 10 s on the clock. On cam28 the frames received per 10 s stayed at 256-259 through its stall, and the stall showed at the ledger 44-54 s after it began, as 408 frames in one sample and 110 in the next. So the frames were held for tens of seconds somewhere between the relay and the counting parser, and the loss was booked after the window closed. The packet trace (`scripts/ds_ledger_probe.sh`) that would show where needs the GPU, so it comes after the rerun. The window has not been widened to absorb this. The p99 is measured from the muxer's stamp, so a frame held upstream of the muxer does not show in it.
+- **The stop was a Windows shutdown, not the pipeline.** At 06:41:13 UTC two apps tried to veto a shutdown (Winsrv 10001), winlogon logged the user off and asked for the power transition (Winlogon 7002, Kernel-Power 187), and Kernel-Power 42 shows a shutdown carried out as hibernation (Fast Startup). The VM's journal ends in an orderly poweroff at 06:41:24, and the host was back at 08:01 UTC. The power button was set to do nothing for this run. The GPU was at 56.7 °C a minute before. The run has no end line in `vm.txt` and no `report.json`; it is scored from its samples (`report-20h-partial.json`), and the System log for the run is in `results/soak72-system.evtx`. [gpu-4070.md](gpu-4070.md) has this and the two earlier shutdowns.
+
 ### 8.7 Counting people once across real cameras: WILDTRACK
 
 WILDTRACK (EPFL CVLab and IDIAP) is 7 overlapping, calibrated 1920x1080 views of one public square: 400 frames annotated at 2 fps, 313 people, 23.8 in the annotated 12 x 36 m area at a time on average, each with a floor position and a box in every view that sees them. It tests what a building needs from fusion: one person seen by several cameras counted once.
@@ -388,6 +420,6 @@ Per view, YOLO11n at 640 px finds 52.4% of the annotated people (IoU >= 0.5; 35.
 
 ## Next
 
-1. The 72-hour soak (`scripts/ds_soak.sh soak-72h-30cam 72 30 all 1`): whether memory levels off, and whether the ledger stays clean over 1,400 faults.
+1. The 72-hour soak again (`scripts/ds_soak.sh soak-72h-30cam-r2 72 30 all 1`; the first stopped at 20.3 hours): whether memory levels off, what grows when every camera is throttled at once, and where frames wait after a stall.
 2. Detection for the floor (sections 8.4 and 8.7): recall on small and occluded people, and a foot point that survives occlusion (from the visible part of the body, or checked against the other views before fusion), since on WILDTRACK more boxes alone made the count worse. Measured against the GPU headroom in section 8.3 and scored on MOT17 and WILDTRACK.
 3. Nightly recount on real recordings, to give the audit bands real data.

@@ -15,6 +15,7 @@
 - Fixed in the DeepStream ledger: a frame stamped early, with a number already seen, left the hole it belonged to open, and the hole was counted as lost (an untouched camera, every frame received, counted 13 lost in 10 minutes). It now fills that hole if it opens within 10 s. `CAMS=30 scripts/ds_ledger_probe.sh` traces the soak's 30 cameras.
 - WILDTRACK: `scripts/wildtrack_eval.py` scores per-view detection and the tracker and cross-camera fusion on its 7 calibrated views against the floor ground truth, with YOLO11n and with the annotated boxes; `scripts/wildtrack_unzip.py` unpacks the archive, whose offsets wrap past 4 GiB.
 - `scripts/soak_charts.py`: a soak's memory, p99, GPU temperature and faults against lost frames as charts on a UTC axis, and the numbers behind them (memory per 6 hours and per process, memory steps against throttles on every camera, each loss outside a fault window with the fault before it).
+- The 72-hour soak, stopped at 20.3 hours by a Windows shutdown: no restart, 80 frames outside a fault window (all booked late after a fault on that camera), memory slowing from 78 to 12 MB/h with steps after throttles on every camera (docs/findings.md section 8.6).
 - Fixed in the GPU path: PyAV's read timeout held the GIL on every socket read; NVDEC failed when torch created the CUDA context first.
 
 ## 0.3.0
