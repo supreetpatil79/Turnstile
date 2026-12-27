@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-24.04
     needs: check
     env:
-      MEDIAMTX_VERSION: v1.9.3
+      MEDIAMTX_VERSION: v1.22.1
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
