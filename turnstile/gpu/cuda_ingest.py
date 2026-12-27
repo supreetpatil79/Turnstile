@@ -89,7 +89,7 @@ def batch_from_frames(frames: list, out_hw: tuple[int, int]) -> torch.Tensor:
         )
         for k, i in enumerate(idx):
             out[i] = rgb[k]
-    return torch.stack(out)  # type: ignore[arg-type]
+    return torch.stack(out)  # type: ignore[arg-type,unused-ignore]
 
 
 def plane_to_tensor(plane) -> torch.Tensor:
