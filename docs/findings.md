@@ -389,9 +389,44 @@ The run started at 10:21 UTC on 5 December and ran until Windows was shut down a
 ![GPU temperature over the 20.3 hours](img/soak-20h-gpu-temp.png)
 
 - **One pipeline process throughout.** `docker inspect` at 3.7 hours read StartedAt 10:21:34.94 UTC and RestartCount 0, and `process_start_time_seconds` was 1796466094.52 in every sample from the first (10 s in) to the last (`results/soak-72h/evidence-start.txt`). RestartCount alone proves nothing: after the shutdown Docker started the container again with a new StartedAt (09:05:19 UTC) and RestartCount still 0, because a restart by the daemon's own start is not counted. The process start time is the evidence.
-- **Memory slowed but had not stopped.** 78 MB/h in the first 6 hours, 12 MB/h in the last. Only the DeepStream app grew (34 MB/h over the run); the 30 camera emulators, mediamtx and the relay together grew under 1 MB/h. 255 of the 762 MB came in 8 steps of 26-53 MB, and 5 of them followed, within a minute, a throttle on all 30 cameras at once at 0.26 Mbit/s or less: 5 of the 6 such throttles left a step, none of the 10 milder ones (0.34-0.50 Mbit/s) did, and 3 steps had no throttle near them. Memory that grows when every camera backs up at once and is not given back fits a buffer pool that grows to the worst backlog. That is a reading of the timing, not a measurement of the buffers; the rerun's memory map at 24 hours is meant to say which.
+- **Memory slowed but had not stopped.** 78 MB/h in the first 6 hours, 12 MB/h in the last. Only the DeepStream app grew (34 MB/h over the run); the 30 camera emulators, mediamtx and the relay together grew under 1 MB/h. 255 of the 762 MB came in 8 steps of 26-53 MB, and 5 of them followed, within a minute, a throttle on all 30 cameras at once at 0.26 Mbit/s or less: 5 of the 6 such throttles left a step, none of the 10 milder ones (0.34-0.50 Mbit/s) did, and 3 steps had no throttle near them. Memory that grows when every camera backs up at once and is not given back fits a buffer pool that grows to the worst backlog. That is a reading of the timing, not a measurement of the buffers. The rerun's memory split (below) shows the growth is all heap, not shared or file-backed memory, but not yet which allocation.
 - **80 frames outside a fault window, all just after a fault on the same camera.** 71 of them were booked 31-59 s after a stall on that camera ended (67 on cam28 after a 12.3 s stall), the rest 26-60 s after a throttle or stall. The window allows 25 s. A hole counts as lost once the camera's newest frame number is 10 s past it, which is 10 s of video, not 10 s on the clock. On cam28 the frames received per 10 s stayed at 256-259 through its stall, and the stall showed at the ledger 44-54 s after it began, as 408 frames in one sample and 110 in the next. So the frames were held for tens of seconds somewhere between the relay and the counting parser, and the loss was booked after the window closed. The packet trace (`scripts/ds_ledger_probe.sh`) that would show where needs the GPU, so it comes after the rerun. The window has not been widened to absorb this. The p99 is measured from the muxer's stamp, so a frame held upstream of the muxer does not show in it.
 - **The stop was a Windows shutdown, not the pipeline.** At 06:41:13 UTC two apps tried to veto a shutdown (Winsrv 10001), winlogon logged the user off and asked for the power transition (Winlogon 7002, Kernel-Power 187), and Kernel-Power 42 shows a shutdown carried out as hibernation (Fast Startup). The VM's journal ends in an orderly poweroff at 06:41:24, and the host was back at 08:01 UTC. The power button was set to do nothing for this run. The GPU was at 56.7 °C a minute before. The run has no end line in `vm.txt` and no `report.json`; it is scored from its samples (`report-20h-partial.json`), and the System log for the run is in `results/soak72-system.evtx`. [gpu-4070.md](gpu-4070.md) has this and the two earlier shutdowns.
+
+#### The 72-hour rerun, stopped by choice at 32.7 hours
+
+```bash
+DROP_ON_LATENCY=0 MEAN_GAP=120 scripts/ds_soak.sh soak-72h-30cam-r2 72 30 all 1   # same code and image as above
+python scripts/soak_charts.py --run results/soak/soak-72h-30cam-r2 --ps results/soak-72h-r2/ps.jsonl \
+    --gpu results/soak-72h-r2/gpu.csv --clock results/soak-72h-r2/clock.txt --out docs/img/soak-33h
+```
+
+The rerun started at 09:25 UTC on 6 December and was stopped at 18:05 UTC on the 7th, 32.7 hours in, by the machine's owner's decision. Nothing had failed. The numbers are from the second command (`results/soak/soak-72h-30cam-r2/summary.txt`). This run also logged the app's own memory split from `/proc/PID/status` every 10 minutes and its `smaps_rollup` every hour (`results/soak-72h-r2/ps.jsonl`, `smaps.txt`).
+
+| `soak-72h-30cam-r2` | 32.7 of 72 hours |
+|---|---|
+| faults | 972, with 701 camera reconnects |
+| received / processed | 87,390,269 / 87,369,787 (99.45%) |
+| lost: all / start-up / outside a fault window | 465,746 / 0 / **12** (bandwidth faults 461,804) |
+| restarts | **0**: one pipeline process (start time 1796549108.65) in all 11,750 samples |
+| memory after 10 min | 1,881 → 2,873 MB; 75, 43, 15, 10, 27 and 11 MB/h in hours 0-6, 6-12, 12-18, 18-24, 24-30 and 30-32.7 |
+| threads, files | 343 → 343, 245 → 245 |
+| p99 | median 61.8 ms, max 108.5 ms; over 100 ms in 4 of 11,745 samples |
+| GPU | 1,960 readings, max 61.6 °C; the temperature guard (warn at 75 °C) logged no warning |
+| clock | 65 checks, VM/host rate 0.9993-1.0103 (one reading of 1.0103 at 13:25 UTC on the 6th, the next 1.0001); 0 clock steps counted by the pipeline |
+
+![Memory over the 32.7 hours](img/soak-33h-memory.png)
+![p99 latency over the 32.7 hours](img/soak-33h-p99.png)
+![Faults and lost frames over the 32.7 hours](img/soak-33h-faults-loss.png)
+![GPU temperature over the 32.7 hours](img/soak-33h-gpu-temp.png)
+
+- **One pipeline process throughout.** `docker inspect` at the start and just before the stop read the same StartedAt (09:25:08.77 UTC) and RestartCount 0, and `process_start_time_seconds` was 1796549108.65 at both ends and in every sample (`results/soak-72h-r2/evidence-start.txt`, `evidence-end.txt`). The VM's boot id is the same on both lines of `vm.txt`.
+- **Memory is still growing, more slowly, and all of it is heap.** The app's anonymous memory went from 1,231 to 2,193 MB, while its file-backed memory stayed at 231 MB and its shared memory at 406 MB (`/proc` every 10 minutes; `smaps_rollup` agrees: Anonymous 1,231 → 2,193 MB, File 228 MB, Shmem 406 MB, Swap 0). The rate fell from 75 to 10 MB/h by hour 24, then rose to 27 MB/h in hours 24-30, when three steps landed. It has not levelled off in 32.7 hours.
+- **The steps follow hard throttles on every camera, as in the first run.** 13 steps of 25-47 MB made 391 of the 992 MB. 8 of the 12 throttles on all 30 cameras at under 0.3 Mbit/s left one within two minutes; the 4 that did not lasted 26-38 s (one of 22 s did leave a step). None of the 16 throttles at 0.31-0.50 Mbit/s did. 5 steps had no such throttle near them. Both runs agree, so the next step is to find what allocates when every camera backs up at once.
+- **12 frames outside a fault window, each just after a fault on the same camera:** one each on cam01 and cam24, 40-50 s after a 5.5 s stall; one each on six cameras 26-46 s after a 14.1 s throttle; 2 on cam16 51-61 s after a 49.1 s throttle; 2 on cam10 29-39 s after an 8.7 s stall. The same late booking as in the first run, which had 80 such frames in 20.3 hours.
+- **How it was stopped.** The soak process was sent SIGTERM (it ignores SIGINT as a background job), its cameras with it, and `report.json` was written from the samples, as the temperature guard would have done (`results/soak-72h-r2/stop_r2.sh`, `STOPPED_BY_USER.txt`). `ds_soak.sh` then exited under `set -e` without its end steps, so its pipeline log, the clock check and the `vm.txt` end line were saved by hand two minutes later from the stopped container (`after_r2.sh`).
+
+Neither 72-hour attempt reached 72 hours: the first was stopped by a Windows shutdown at 20.3 hours, the second by choice at 32.7.
 
 ### 8.7 Counting people once across real cameras: WILDTRACK
 
@@ -420,6 +455,6 @@ Per view, YOLO11n at 640 px finds 52.4% of the annotated people (IoU >= 0.5; 35.
 
 ## Next
 
-1. The 72-hour soak again (`scripts/ds_soak.sh soak-72h-30cam-r2 72 30 all 1`; the first stopped at 20.3 hours): whether memory levels off, what grows when every camera is throttled at once, and where frames wait after a stall.
+1. A full 72 hours (the two attempts stopped at 20.3 and 32.7): first find what allocates heap when every camera is throttled at once, and trace where frames wait after a stall (`CAMS=30 scripts/ds_ledger_probe.sh`), then run the soak to the end.
 2. Detection for the floor (sections 8.4 and 8.7): recall on small and occluded people, and a foot point that survives occlusion (from the visible part of the body, or checked against the other views before fusion), since on WILDTRACK more boxes alone made the count worse. Measured against the GPU headroom in section 8.3 and scored on MOT17 and WILDTRACK.
 3. Nightly recount on real recordings, to give the audit bands real data.
